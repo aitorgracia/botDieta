@@ -1,6 +1,9 @@
 import sqlite3
 import logging
-from datetime import datetime, timedelta
+import json
+from datetime import datetime, timedelta, date
+from typing import Any
+
 import pytz
 
 DB_FILE = "dieta.db"
@@ -9,13 +12,15 @@ logger = logging.getLogger(__name__)
 # Definimos la zona horaria de Madrid de forma global
 TZ_MADRID = pytz.timezone("Europe/Madrid")
 
+
 def get_conn():
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row
     return conn
 
+
 def init_db():
-    """Crea las tablas si no existen adaptadas al sistema de semanas ISO."""
+    """Crea las tablas si no existen y aplica migraciones ligeras."""
     with get_conn() as conn:
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS pesos (
@@ -32,7 +37,38 @@ def init_db():
                 fecha_cierre TEXT NOT NULL,
                 media_peso   REAL NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS daily_menus (
+                id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+                fecha_local          TEXT NOT NULL UNIQUE,
+                lunch_recipe_id      TEXT NOT NULL,
+                dinner_recipe_id     TEXT NOT NULL,
+                lunch_snapshot_json  TEXT NOT NULL,
+                dinner_snapshot_json TEXT NOT NULL,
+                fixed_snapshot_json  TEXT NOT NULL,
+                totals_json          TEXT NOT NULL,
+                targets_json         TEXT NOT NULL,
+                deviations_json      TEXT NOT NULL,
+                within_tolerance     INTEGER NOT NULL DEFAULT 0,
+                status               TEXT NOT NULL DEFAULT 'recommended',
+                confirmed_at         TEXT,
+                created_at           TEXT NOT NULL,
+                updated_at           TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_daily_menus_fecha ON daily_menus(fecha_local);
+            CREATE INDEX IF NOT EXISTS idx_daily_menus_status ON daily_menus(status);
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
         """)
+
+        # Migraciones suaves para BDs existentes
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(daily_menus)").fetchall()}
+        # (por ahora no hay migraciones adicionales; la tabla es nueva)
+        _ = cols
     logger.info("Base de datos inicializada correctamente.")
 
 
@@ -44,10 +80,10 @@ def guardar_peso(peso: float):
     fecha_hoy = ahora.strftime("%Y-%m-%d")
     anio_actual, semana_actual, _ = ahora.isocalendar()
     creado_en = ahora.strftime("%Y-%m-%d %H:%M:%S")
-    
+
     # 1. Procesar cierres antiguos y rellenar huecos vacíos
     cerrar_semanas_pendientes(anio_actual, semana_actual)
-    
+
     # 2. Guardar el peso en la semana actual
     with get_conn() as conn:
         conn.execute(
@@ -61,12 +97,12 @@ def cerrar_semanas_pendientes(anio_actual: int, semana_actual: int):
     """Bucle que recorre el calendario y cierra de forma limpia el pasado pendiente."""
     with get_conn() as conn:
         primer_registro = conn.execute("""
-            SELECT anio, semana FROM pesos 
+            SELECT anio, semana FROM pesos
             ORDER BY anio ASC, semana ASC LIMIT 1
         """).fetchone()
-        
+
         ultimo_historico = conn.execute("""
-            SELECT fecha_cierre FROM historico 
+            SELECT fecha_cierre FROM historico
             ORDER BY id DESC LIMIT 1
         """).fetchone()
 
@@ -84,7 +120,7 @@ def cerrar_semanas_pendientes(anio_actual: int, semana_actual: int):
     while anio_p < anio_actual or (anio_p == anio_actual and semana_p < semana_actual):
         pesos_antiguos = pesos_por_semana(semana_p, anio_p)
         fecha_cierre_estimada = datetime.fromisocalendar(anio_p, semana_p, 7).strftime("%Y-%m-%d")
-        
+
         if pesos_antiguos:
             media = sum(pesos_antiguos) / len(pesos_antiguos)
             guardar_historico_automatico(fecha_cierre_estimada, media)
@@ -94,7 +130,7 @@ def cerrar_semanas_pendientes(anio_actual: int, semana_actual: int):
         else:
             guardar_historico_automatico(fecha_cierre_estimada, 0.0)
             logger.info(f"Rellenado hueco vacío: Semana {semana_p}-{anio_p} -> Registrado con 0.0 kg")
-        
+
         fecha_siguiente = datetime.fromisocalendar(anio_p, semana_p, 7) + timedelta(days=7)
         anio_p, semana_p, _ = fecha_siguiente.isocalendar()
 
@@ -109,8 +145,8 @@ def pesos_por_semana(semana: int, anio: int) -> list[float]:
     """Recupera los pesos de cualquier combinación de semana/año específica."""
     with get_conn() as conn:
         rows = conn.execute("""
-            SELECT peso FROM pesos 
-            WHERE semana = ? AND anio = ? 
+            SELECT peso FROM pesos
+            WHERE semana = ? AND anio = ?
             ORDER BY id ASC
         """, (semana, anio)).fetchall()
     return [r["peso"] for r in rows]
@@ -159,3 +195,231 @@ def obtener_historico(semanas: int = 12) -> list[sqlite3.Row]:
             "SELECT fecha_cierre, media_peso FROM historico ORDER BY id DESC LIMIT ?",
             (semanas,)
         ).fetchall()
+
+
+# --- CAPA DE MENÚS DIARIOS ---
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _json_loads(value: str | None) -> Any:
+    if value is None:
+        return None
+    return json.loads(value)
+
+
+def _row_to_menu(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    d = dict(row)
+    for key in ("lunch_snapshot_json", "dinner_snapshot_json", "fixed_snapshot_json", "totals_json", "targets_json", "deviations_json"):
+        d[key.replace("_json", "")] = _json_loads(d.get(key))
+    return d
+
+
+def obtener_menu_por_fecha(fecha_local: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM daily_menus WHERE fecha_local = ?",
+            (fecha_local,),
+        ).fetchone()
+    return _row_to_menu(row)
+
+
+def guardar_menu_recomendado(
+    fecha_local: str,
+    lunch_recipe_id: str,
+    dinner_recipe_id: str,
+    lunch_snapshot: dict[str, Any],
+    dinner_snapshot: dict[str, Any],
+    fixed_snapshot: dict[str, Any],
+    totals: dict[str, Any],
+    targets: dict[str, Any],
+    deviations: dict[str, Any],
+    within_tolerance: bool,
+) -> dict[str, Any]:
+    now = datetime.now(TZ_MADRID).strftime("%Y-%m-%d %H:%M:%S")
+    with get_conn() as conn:
+        existing = conn.execute("SELECT id FROM daily_menus WHERE fecha_local = ?", (fecha_local,)).fetchone()
+        payload = (
+            lunch_recipe_id,
+            dinner_recipe_id,
+            _json_dumps(lunch_snapshot),
+            _json_dumps(dinner_snapshot),
+            _json_dumps(fixed_snapshot),
+            _json_dumps(totals),
+            _json_dumps(targets),
+            _json_dumps(deviations),
+            1 if within_tolerance else 0,
+            "recommended",
+            None,
+            now,
+            fecha_local,
+        )
+        if existing:
+            conn.execute(
+                """
+                UPDATE daily_menus
+                SET lunch_recipe_id=?, dinner_recipe_id=?, lunch_snapshot_json=?, dinner_snapshot_json=?,
+                    fixed_snapshot_json=?, totals_json=?, targets_json=?, deviations_json=?, within_tolerance=?,
+                    status=?, confirmed_at=?, updated_at=?
+                WHERE fecha_local=?
+                """,
+                payload,
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO daily_menus (
+                    lunch_recipe_id, dinner_recipe_id, lunch_snapshot_json, dinner_snapshot_json,
+                    fixed_snapshot_json, totals_json, targets_json, deviations_json, within_tolerance,
+                    status, confirmed_at, updated_at, fecha_local, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    lunch_recipe_id,
+                    dinner_recipe_id,
+                    _json_dumps(lunch_snapshot),
+                    _json_dumps(dinner_snapshot),
+                    _json_dumps(fixed_snapshot),
+                    _json_dumps(totals),
+                    _json_dumps(targets),
+                    _json_dumps(deviations),
+                    1 if within_tolerance else 0,
+                    "recommended",
+                    None,
+                    now,
+                    fecha_local,
+                    now,
+                ),
+            )
+    return obtener_menu_por_fecha(fecha_local)  # type: ignore[return-value]
+
+
+def confirmar_menu(fecha_local: str) -> dict[str, Any] | None:
+    now = datetime.now(TZ_MADRID).strftime("%Y-%m-%d %H:%M:%S")
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, status FROM daily_menus WHERE fecha_local = ?", (fecha_local,)).fetchone()
+        if not row:
+            return None
+        conn.execute(
+            "UPDATE daily_menus SET status='confirmed', confirmed_at=?, updated_at=? WHERE fecha_local=?",
+            (now, now, fecha_local),
+        )
+    return obtener_menu_por_fecha(fecha_local)
+
+
+def obtener_historial_menus(limite: int = 14) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM daily_menus
+            ORDER BY fecha_local DESC
+            LIMIT ?
+            """,
+            (limite,),
+        ).fetchall()
+    return [m for m in (_row_to_menu(r) for r in rows) if m]
+
+
+def obtener_menus_confirmados(desde_fecha: str | None = None, hasta_fecha: str | None = None) -> list[dict[str, Any]]:
+    query = "SELECT * FROM daily_menus WHERE status='confirmed'"
+    params: list[Any] = []
+    if desde_fecha:
+        query += " AND fecha_local >= ?"
+        params.append(desde_fecha)
+    if hasta_fecha:
+        query += " AND fecha_local <= ?"
+        params.append(hasta_fecha)
+    query += " ORDER BY fecha_local ASC"
+    with get_conn() as conn:
+        rows = conn.execute(query, params).fetchall()
+    menus: list[dict[str, Any]] = []
+    for r in rows:
+        menu = _row_to_menu(r)
+        if not menu:
+            continue
+        # convenience fields for diet selection logic
+        menu["date"] = menu["fecha_local"]
+        menu["lunch_id"] = menu["lunch_recipe_id"]
+        menu["dinner_id"] = menu["dinner_recipe_id"]
+        menu["lunch"] = menu.get("lunch_snapshot")
+        menu["dinner"] = menu.get("dinner_snapshot")
+        menus.append(menu)
+    return menus
+
+
+def obtener_menus_para_contexto(target_date: str, dias_atras: int = 30) -> list[dict[str, Any]]:
+    """Devuelve menús confirmados recientes para restricciones/variedad."""
+    desde = (date.fromisoformat(target_date) - timedelta(days=dias_atras)).isoformat()
+    return obtener_menus_confirmados(desde_fecha=desde, hasta_fecha=target_date)
+
+
+# --- ESTADÍSTICAS DE PESO ---
+
+def obtener_pesos_recientes(dias: int = 30) -> list[dict[str, Any]]:
+    """Devuelve pesos de los últimos N días (por fecha local almacenada)."""
+    cutoff = (datetime.now(TZ_MADRID).date() - timedelta(days=dias - 1)).isoformat()
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT fecha, peso, creado_en
+            FROM pesos
+            WHERE fecha >= ?
+            ORDER BY fecha ASC, id ASC
+            """,
+            (cutoff,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def obtener_pesos_diarios_ordenados(limit_days: int = 60) -> list[dict[str, Any]]:
+    """Devuelve un peso por día (el último del día) para métricas de tendencia."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT p.fecha, p.peso
+            FROM pesos p
+            JOIN (
+                SELECT fecha, MAX(id) AS max_id
+                FROM pesos
+                GROUP BY fecha
+            ) last ON p.id = last.max_id
+            ORDER BY p.fecha DESC
+            LIMIT ?
+            """,
+            (limit_days,),
+        ).fetchall()
+    out = [dict(r) for r in rows]
+    out.reverse()
+    return out
+
+
+# --- SETTINGS / PREFERENCIAS ---
+
+def get_setting(key: str, default: str | None = None) -> str | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    if not row:
+        return default
+    return str(row["value"])
+
+
+def set_setting(key: str, value: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, value),
+        )
+
+
+def get_daily_notifications_enabled() -> bool:
+    return get_setting("daily_notifications_enabled", "1") != "0"
+
+
+def set_daily_notifications_enabled(enabled: bool) -> None:
+    set_setting("daily_notifications_enabled", "1" if enabled else "0")

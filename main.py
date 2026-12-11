@@ -3,6 +3,7 @@ import logging
 import os
 from datetime import time
 from logging.handlers import TimedRotatingFileHandler
+
 import pytz
 
 try:
@@ -13,24 +14,35 @@ except RuntimeError:
 from dotenv import load_dotenv
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
     MessageHandler,
     filters,
 )
 
 import db
+import diet
 from handlers import (
+    callback_menu,
+    comando_avisos,
+    comando_backup,
+    comando_borrar,
+    comando_cena,
+    comando_comer,
+    comando_dieta,
+    comando_help,
+    comando_historico,
+    comando_historial_menus,
+    comando_macros,
+    comando_menu,
+    comando_ping,
+    comando_recetas,
+    comando_resetfotos,
+    comando_semana,
+    enviar_menu_diario,
     guardar_peso_handler,
     recibir_foto_handler,
-    # Quitado comando_domingo de aquí
-    comando_semana,
-    comando_borrar,
-    comando_historico,
-    comando_backup,
-    comando_resetfotos,
     recordatorio_diario,
-    comando_help,
-    comando_ping,
 )
 
 # --- LOGGING AUTOMÁTICO (Rotación diaria a medianoche) ---
@@ -56,6 +68,20 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _resolve_menu_time() -> time:
+    """Lee hora de envío del menú desde diet.json; fallback seguro."""
+    try:
+        cfg = diet.load_config()
+        notif = cfg.get("notification", {})
+        hour = int(notif.get("hour", 7))
+        minute = int(notif.get("minute", 30))
+        tz = pytz.timezone(cfg.get("timezone", "Europe/Madrid"))
+        return time(hour=hour, minute=minute, tzinfo=tz)
+    except Exception as e:
+        logger.warning(f"No se pudo leer hora de menú desde diet.json, usando 07:30 Europe/Madrid: {e}")
+        return time(hour=7, minute=30, tzinfo=pytz.timezone("Europe/Madrid"))
+
+
 def main():
     load_dotenv()
     token = os.getenv("BOT_TOKEN")
@@ -74,7 +100,7 @@ def main():
 
     app = Application.builder().token(token).build()
 
-    # Comandos (Línea de /domingo eliminada de forma limpia)
+    # Comandos existentes (peso)
     app.add_handler(CommandHandler("semana",     comando_semana))
     app.add_handler(CommandHandler("borrar",     comando_borrar))
     app.add_handler(CommandHandler("historico",  comando_historico))
@@ -82,20 +108,39 @@ def main():
     app.add_handler(CommandHandler("resetfotos", comando_resetfotos))
     app.add_handler(CommandHandler("help",       comando_help))
     app.add_handler(CommandHandler("ping",       comando_ping))
+    app.add_handler(CommandHandler("avisos",     comando_avisos))
+
+    # Comandos nuevos (nutrición)
+    app.add_handler(CommandHandler("dieta",      comando_dieta))
+    app.add_handler(CommandHandler("menu",       comando_menu))
+    app.add_handler(CommandHandler("comer",      comando_comer))
+    app.add_handler(CommandHandler("cena",       comando_cena))
+    app.add_handler(CommandHandler("recetas",    comando_recetas))
+    app.add_handler(CommandHandler("macros",     comando_macros))
+    app.add_handler(CommandHandler("historial",  comando_historial_menus))
+
+    # Callbacks inline (menú)
+    app.add_handler(CallbackQueryHandler(callback_menu, pattern=r"^menu:"))
 
     # Fotos y texto
     app.add_handler(MessageHandler(filters.PHOTO, recibir_foto_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, guardar_peso_handler))
 
-    # Recordatorio diario a las 07:05 de Madrid (solo si ALLOWED_USER_ID está configurado)
+    # Tareas programadas (solo si ALLOWED_USER_ID está configurado)
     if allowed_id:
+        # Un único job diario: pregunta de peso + menú del día.
+        # (La hora se toma de diet.json notification; si falla, fallback 07:30 Europe/Madrid)
+        menu_time = _resolve_menu_time()
         app.job_queue.run_daily(
             recordatorio_diario,
-            time=time(hour=7, minute=5, tzinfo=pytz.timezone("Europe/Madrid")),
+            time=menu_time,
             name="recordatorio_diario",
-            chat_id=allowed_id
+            chat_id=allowed_id,
         )
-        logger.info(f"Recordatorio diario activado para user_id={allowed_id}")
+        logger.info(
+            f"Recordatorio diario (peso + menú) activado para user_id={allowed_id} "
+            f"a las {menu_time.strftime('%H:%M')} {menu_time.tzinfo}"
+        )
 
     logger.info("Bot iniciado. Esperando mensajes...")
     app.run_polling()

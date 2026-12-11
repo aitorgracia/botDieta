@@ -23,7 +23,9 @@ from telegram.ext import (
 import db
 import diet
 from handlers import (
+    callback_ajuste,
     callback_menu,
+    comando_ajuste,
     comando_avisos,
     comando_backup,
     comando_borrar,
@@ -109,6 +111,7 @@ def main():
     app.add_handler(CommandHandler("help",       comando_help))
     app.add_handler(CommandHandler("ping",       comando_ping))
     app.add_handler(CommandHandler("avisos",     comando_avisos))
+    app.add_handler(CommandHandler("ajuste",     comando_ajuste))
 
     # Comandos nuevos (nutrición)
     app.add_handler(CommandHandler("dieta",      comando_dieta))
@@ -119,8 +122,9 @@ def main():
     app.add_handler(CommandHandler("macros",     comando_macros))
     app.add_handler(CommandHandler("historial",  comando_historial_menus))
 
-    # Callbacks inline (menú)
+    # Callbacks inline (menú / ajuste)
     app.add_handler(CallbackQueryHandler(callback_menu, pattern=r"^menu:"))
+    app.add_handler(CallbackQueryHandler(callback_ajuste, pattern=r"^adj:"))
 
     # Fotos y texto
     app.add_handler(MessageHandler(filters.PHOTO, recibir_foto_handler))

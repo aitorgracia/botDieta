@@ -63,6 +63,20 @@ def init_db():
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS nutrition_adjustments (
+                id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+                fecha                TEXT NOT NULL,
+                reason               TEXT NOT NULL,
+                old_targets_json     TEXT NOT NULL,
+                new_targets_json     TEXT NOT NULL,
+                weight_trend_json    TEXT NOT NULL,
+                status               TEXT NOT NULL DEFAULT 'proposed',
+                applied_at           TEXT,
+                user_confirmed       INTEGER NOT NULL DEFAULT 0,
+                notes                TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_nutrition_adjustments_fecha ON nutrition_adjustments(fecha);
         """)
 
         # Migraciones suaves para BDs existentes
@@ -423,3 +437,88 @@ def get_daily_notifications_enabled() -> bool:
 
 def set_daily_notifications_enabled(enabled: bool) -> None:
     set_setting("daily_notifications_enabled", "1" if enabled else "0")
+
+# --- AJUSTES DINÁMICOS DE NUTRICIÓN ---
+
+def add_nutrition_adjustment(fecha: str, reason: str, old_targets: dict[str, Any], new_targets: dict[str, Any], weight_trend: dict[str, Any], status: str = "proposed", notes: str | None = None) -> int:
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO nutrition_adjustments
+            (fecha, reason, old_targets_json, new_targets_json, weight_trend_json, status, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (str(fecha), reason, json.dumps(old_targets, ensure_ascii=False), json.dumps(new_targets, ensure_ascii=False), json.dumps(weight_trend, ensure_ascii=False), status, notes),
+        )
+        return int(cur.lastrowid)
+
+
+def _row_to_adjustment(row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "fecha": row["fecha"],
+        "reason": row["reason"],
+        "old_targets": json.loads(row["old_targets_json"]),
+        "new_targets": json.loads(row["new_targets_json"]),
+        "weight_trend": json.loads(row["weight_trend_json"]),
+        "status": row["status"],
+        "applied_at": row["applied_at"],
+        "user_confirmed": bool(row["user_confirmed"]),
+        "notes": row["notes"],
+    }
+
+
+def get_last_nutrition_adjustment(statuses: list[str] | None = None) -> dict[str, Any] | None:
+    query = "SELECT * FROM nutrition_adjustments"
+    params: list[Any] = []
+    if statuses:
+        placeholders = ",".join("?" for _ in statuses)
+        query += f" WHERE status IN ({placeholders})"
+        params.extend(statuses)
+    query += " ORDER BY id DESC LIMIT 1"
+    with get_conn() as conn:
+        row = conn.execute(query, params).fetchone()
+    return _row_to_adjustment(row) if row else None
+
+
+def get_pending_nutrition_adjustment() -> dict[str, Any] | None:
+    return get_last_nutrition_adjustment(statuses=["proposed"])
+
+
+def update_nutrition_adjustment_status(adjustment_id: int, status: str, user_confirmed: bool | None = None, notes: str | None = None, applied_at: str | None = None) -> bool:
+    fields = ["status = ?"]
+    params: list[Any] = [status]
+    if user_confirmed is not None:
+        fields.append("user_confirmed = ?")
+        params.append(1 if user_confirmed else 0)
+    if notes is not None:
+        fields.append("notes = ?")
+        params.append(notes)
+    if applied_at is not None:
+        fields.append("applied_at = ?")
+        params.append(str(applied_at))
+    params.append(int(adjustment_id))
+    with get_conn() as conn:
+        cur = conn.execute(f"UPDATE nutrition_adjustments SET {', '.join(fields)} WHERE id = ?", params)
+        return cur.rowcount > 0
+
+
+def get_weight_entries_since(fecha_desde: str) -> list[dict[str, Any]]:
+    """Pesos diarios (último registro por día) desde una fecha ISO."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT p.fecha, p.peso
+            FROM pesos p
+            JOIN (
+                SELECT fecha, MAX(id) AS max_id
+                FROM pesos
+                WHERE fecha >= ?
+                GROUP BY fecha
+            ) last ON p.id = last.max_id
+            ORDER BY p.fecha ASC
+            """,
+            (str(fecha_desde),),
+        ).fetchall()
+    return [{"fecha": row["fecha"], "peso": float(row["peso"])} for row in rows]
+

@@ -7,6 +7,7 @@ All business logic stays here (no Telegram dependencies).
 from __future__ import annotations
 
 import json
+import copy
 import logging
 import math
 import random
@@ -905,3 +906,246 @@ def load_and_select_for_date(
         seed=seed,
     )
     return cfg, selection
+
+
+# -------- Dynamic calorie adjustment (config-driven) --------
+
+def weekly_weight_trend(entries: list[dict[str, Any]], min_days: int = 21, window: int = 7) -> dict[str, Any] | None:
+    """Compute weekly trend using 7-day moving averages.
+
+    entries: list of {"fecha": "YYYY-MM-DD", "peso": float}.
+    Returns None if insufficient data/span.
+    """
+    if not entries:
+        return None
+    # one weight per day (last wins)
+    by_day: dict[str, float] = {}
+    for r in sorted(entries, key=lambda x: x["fecha"]):
+        by_day[str(r["fecha"])] = float(r["peso"])
+    days = sorted(by_day.keys())
+    if len(days) < window:
+        return None
+    # build daily series in chronological order
+    series = [(d, by_day[d]) for d in days]
+    # moving averages over calendar-ordered records (ignore punctual fluctuations by averaging)
+    ma = []
+    for i in range(len(series)):
+        start = max(0, i - window + 1)
+        chunk = [p for _, p in series[start:i + 1]]
+        if len(chunk) == window:
+            ma.append((series[i][0], sum(chunk) / window))
+    if len(ma) < 2:
+        # fallback to simple first/last windows when we have enough points
+        if len(series) < window * 2:
+            return None
+        first_avg = sum(p for _, p in series[:window]) / window
+        last_avg = sum(p for _, p in series[-window:]) / window
+        ma = [(series[window - 1][0], first_avg), (series[-1][0], last_avg)]
+
+    first_date = date.fromisoformat(ma[0][0])
+    last_date = date.fromisoformat(ma[-1][0])
+    span_days = (last_date - first_date).days
+    if span_days < min_days - 1:
+        # allow if enough calendar span from raw records
+        raw_span = (date.fromisoformat(series[-1][0]) - date.fromisoformat(series[0][0])).days
+        if raw_span < min_days - 1:
+            return None
+    if span_days <= 0:
+        return None
+    avg_first = float(ma[0][1])
+    avg_last = float(ma[-1][1])
+    delta_kg = avg_last - avg_first
+    weekly_kg = delta_kg / (span_days / 7.0)
+    return {
+        "avg_first_7d": avg_first,
+        "avg_last_7d": avg_last,
+        "first_date": ma[0][0],
+        "last_date": ma[-1][0],
+        "span_days": span_days,
+        "delta_kg": delta_kg,
+        "weekly_kg": weekly_kg,
+        "entries": len(series),
+        "method": "7d_moving_average",
+    }
+
+
+def calculate_calorie_adjustment(cfg: dict[str, Any], trend: dict[str, Any]) -> dict[str, Any] | None:
+    """Return proposed adjustment dict or None if no adjustment applies.
+
+    Per spec: if weekly loss < target min for evaluation period and adherence confirmed,
+    reduce calories by configured pct, all from carbs. Proteins/fats unchanged.
+    """
+    adj_cfg = cfg.get("adjustment", {})
+    if not bool(adj_cfg.get("enabled", False)):
+        return {"status": "disabled", "reason": "Ajuste dinámico deshabilitado en configuración."}
+
+    min_kcal = float(adj_cfg.get("min_kcal_limit", 0))
+    if min_kcal <= 0:
+        return {"status": "blocked", "reason": "Límite calórico inferior no definido por el usuario (adjustment.min_kcal_limit)."}
+
+    weekly_kg = float(trend["weekly_kg"])  # negative means loss
+    loss_kg = -weekly_kg
+    min_loss = float(adj_cfg.get("weekly_loss_target_min_kg", 0.3))
+    max_loss = float(adj_cfg.get("weekly_loss_target_max_kg", 0.5))
+    pct = float(adj_cfg.get("deficit_reduction_pct", 0.05))
+
+    current_kcal = float(cfg["targets"]["kcal"])
+    if loss_kg < min_loss:
+        new_kcal = round(current_kcal * (1.0 - pct), 1)
+        if new_kcal < min_kcal:
+            return {
+                "status": "blocked",
+                "reason": f"El ajuste propuesto ({new_kcal:.0f} kcal) quedaría por debajo del límite mínimo ({min_kcal:.0f} kcal).",
+                "current_kcal": current_kcal,
+                "proposed_kcal": new_kcal,
+                "min_kcal_limit": min_kcal,
+            }
+        delta_kcal = current_kcal - new_kcal
+        carb_delta_g = delta_kcal / 4.0
+        new_carbs = round(float(cfg["targets"]["carbs_g"]) - carb_delta_g, 1)
+        return {
+            "status": "proposed_reduction",
+            "reason": f"Pérdida media {loss_kg:.2f} kg/semana (< {min_loss:.2f} kg/semana).",
+            "current": {
+                "kcal": current_kcal,
+                "protein_g": float(cfg["targets"]["protein_g"]),
+                "fat_g": float(cfg["targets"]["fat_g"]),
+                "carbs_g": float(cfg["targets"]["carbs_g"]),
+            },
+            "proposed": {
+                "kcal": new_kcal,
+                "protein_g": float(cfg["targets"]["protein_g"]),
+                "fat_g": float(cfg["targets"]["fat_g"]),
+                "carbs_g": new_carbs,
+            },
+            "delta_kcal": -delta_kcal,
+            "delta_carbs_g": -carb_delta_g,
+            "weekly_loss_kg": loss_kg,
+        }
+
+    if loss_kg > max_loss:
+        return {
+            "status": "suggest_increase_review",
+            "reason": f"Pérdida media {loss_kg:.2f} kg/semana (> {max_loss:.2f} kg/semana). Revisar al alza si se mantiene.",
+            "weekly_loss_kg": loss_kg,
+        }
+
+    return {
+        "status": "no_change",
+        "reason": f"Pérdida media {loss_kg:.2f} kg/semana dentro del rango objetivo ({min_loss:.2f}-{max_loss:.2f}).",
+        "weekly_loss_kg": loss_kg,
+    }
+
+
+def apply_carb_reduction_to_recipes(cfg: dict[str, Any], carb_reduction_g_total_per_day: float) -> dict[str, Any]:
+    """Return a NEW config with carbs reduced in lunch/dinner recipes (fixed meals intact).
+
+    Distributes reduction across lunch and dinner carb sources proportionally.
+    """
+    new_cfg = copy.deepcopy(cfg)
+    reduction = float(carb_reduction_g_total_per_day)
+    if reduction <= 0:
+        return new_cfg
+
+    # Split reduction equally between lunch and dinner (simple and predictable).
+    per_category = reduction / 2.0
+    carb_foods = {
+        "arroz_blanco", "pasta", "cuscus", "lentejas_secas", "patata", "boniato", "tortilla_trigo", "pan_integral"
+    }
+    for cat in ("lunch", "dinner"):
+        recipes = new_cfg.get("recipes", {}).get(cat, [])
+        if not recipes:
+            continue
+        per_recipe = per_category / len(recipes)
+        for recipe in recipes:
+            # reduce primary carb ingredient grams by equivalent of per_recipe carbs
+            carb_items = [it for it in recipe.get("ingredients", []) if it.get("food_id") in carb_foods]
+            if not carb_items:
+                continue
+            item = carb_items[0]
+            food = new_cfg["foods"][item["food_id"]]
+            carbs_per_100 = float(food["per_100g"]["carbs_g"]) or 1.0
+            grams_delta = (per_recipe / carbs_per_100) * 100.0
+            if "grams" in item:
+                new_grams = max(30.0, float(item["grams"]) - grams_delta)
+                # round to 5g
+                item["grams"] = int(round(new_grams / 5.0) * 5)
+    return new_cfg
+
+
+def validate_all_recipe_combinations(cfg: dict[str, Any]) -> dict[str, Any]:
+    fixed = fixed_meals_total(cfg)
+    lunches = get_recipes(cfg, "lunch")
+    dinners = get_recipes(cfg, "dinner")
+    tol = cfg.get("tolerances", {})
+    targets = cfg.get("targets", {})
+    failures = []
+    max_abs = {"kcal": 0.0, "protein_g": 0.0, "fat_g": 0.0, "carbs_g": 0.0}
+    for lunch in lunches:
+        for dinner in dinners:
+            total = fixed + lunch.macros + dinner.macros
+            devs = {
+                "kcal": total.kcal - float(targets["kcal"]),
+                "protein_g": total.protein_g - float(targets["protein_g"]),
+                "fat_g": total.fat_g - float(targets["fat_g"]),
+                "carbs_g": total.carbs_g - float(targets["carbs_g"]),
+            }
+            for k, v in devs.items():
+                max_abs[k] = max(max_abs[k], abs(v))
+            ok = all(abs(devs[k]) <= float(tol[k]) for k in ("kcal", "protein_g", "fat_g", "carbs_g"))
+            if not ok:
+                failures.append({"lunch": lunch.id, "dinner": dinner.id, "total": total.as_dict(), "deviations": devs})
+    total_count = len(lunches) * len(dinners)
+    return {
+        "total_combinations": total_count,
+        "valid_combinations": total_count - len(failures),
+        "invalid_combinations": len(failures),
+        "valid_pct": ((total_count - len(failures)) / total_count * 100.0) if total_count else 0.0,
+        "max_abs_deviations": max_abs,
+        "failures": failures,
+        "fixed_macros": fixed.as_dict(),
+        "remaining_for_lunch_dinner": (Macros(
+            kcal=float(targets["kcal"]) - fixed.kcal,
+            protein_g=float(targets["protein_g"]) - fixed.protein_g,
+            fat_g=float(targets["fat_g"]) - fixed.fat_g,
+            carbs_g=float(targets["carbs_g"]) - fixed.carbs_g,
+        )).as_dict(),
+    }
+
+def save_config(cfg: dict[str, Any], config_path: str | Path | None = None) -> Path:
+    path = Path(config_path) if config_path else (Path(__file__).resolve().parent / "diet.json")
+    validate_config(cfg)
+    tmp = path.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    tmp.replace(path)
+    return path
+
+
+def apply_calorie_adjustment_to_config(cfg: dict[str, Any], adjustment: dict[str, Any]) -> dict[str, Any]:
+    """Apply proposed adjustment to a config copy: update targets and reduce carbs in recipes.
+
+    Only supports reduction (carbs only) as per spec. Keeps fixed meals intact.
+    Re-validates config and recipe combo tolerances.
+    """
+    if adjustment.get("status") != "proposed_reduction":
+        raise DietConfigError(f"No se puede aplicar ajuste con status={adjustment.get('status')}")
+    new_cfg = copy.deepcopy(cfg)
+    proposed = adjustment["proposed"]
+    # update targets (protein/fat unchanged by spec)
+    new_cfg["targets"]["kcal"] = float(proposed["kcal"])
+    new_cfg["targets"]["protein_g"] = float(proposed["protein_g"])
+    new_cfg["targets"]["fat_g"] = float(proposed["fat_g"])
+    new_cfg["targets"]["carbs_g"] = float(proposed["carbs_g"])
+
+    carb_reduction_g = float(cfg["targets"]["carbs_g"]) - float(proposed["carbs_g"])
+    new_cfg = apply_carb_reduction_to_recipes(new_cfg, carb_reduction_g)
+    validate_config(new_cfg)
+    check = validate_all_recipe_combinations(new_cfg)
+    if check["invalid_combinations"] > 0:
+        raise DietConfigError(
+            "El ajuste rompería la tolerancia nutricional de "
+            f"{check['invalid_combinations']}/{check['total_combinations']} combinaciones. "
+            "Ajusta las recetas manualmente antes de aplicar."
+        )
+    return new_cfg
+

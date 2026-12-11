@@ -42,22 +42,21 @@ class MacroCalculationTests(unittest.TestCase):
         cfg = load_cfg()
         recipe = diet.get_recipe_by_id(cfg, "lunch_arroz_pollo_verduras")
         self.assertIsNotNone(recipe)
-        # 120 arroz + 200 pollo + 200 verduras + 5 aove
-        # kcal: 432 + 220 + 60 + 44.2 = 756.2
-        self.assertAlmostEqual(recipe.macros.kcal, 756.2, places=1)
-        self.assertAlmostEqual(recipe.macros.protein_g, 58.0, places=1)
-        self.assertAlmostEqual(recipe.macros.fat_g, 9.4, places=1)
-        self.assertAlmostEqual(recipe.macros.carbs_g, 104.8, places=1)
+        # 80g arroz + 140g pollo + 200g verduras + 5g aove (raw grams, per 100g)
+        self.assertAlmostEqual(recipe.macros.kcal, 546.2, places=1)
+        self.assertAlmostEqual(recipe.macros.protein_g, 41.4, places=1)
+        self.assertAlmostEqual(recipe.macros.fat_g, 8.26, places=1)
+        self.assertAlmostEqual(recipe.macros.carbs_g, 73.2, places=1)
 
     def test_recipe_with_units_uses_food_unit_weight(self):
         cfg = load_cfg()
         recipe = diet.get_recipe_by_id(cfg, "dinner_tortilla_patata_proteica")
         self.assertIsNotNone(recipe)
-        # 3 eggs * 60g = 180g
+        # 2 eggs * 60g = 120g
         egg_items = [i for i in recipe.raw["ingredients"] if i["food_id"] == "huevo_entero"]
         self.assertEqual(len(egg_items), 1)
         grams = diet.resolve_item_grams(egg_items[0], cfg["foods"]["huevo_entero"])
-        self.assertEqual(grams, 180.0)
+        self.assertEqual(grams, 120.0)
 
 
 class SelectionTests(unittest.TestCase):

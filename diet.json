@@ -14,14 +14,16 @@
   },
   "tolerances": {
     "kcal": 100,
-    "protein_g": 15
+    "protein_g": 15,
+    "fat_g": 10,
+    "carbs_g": 20
   },
   "selection": {
     "weights": {
       "kcal": 0.45,
       "protein": 0.35,
-      "fat": 0.10,
-      "carbs": 0.10
+      "fat": 0.1,
+      "carbs": 0.1
     },
     "recent_penalty_days": 3,
     "recent_penalty": 10,
@@ -32,168 +34,333 @@
   "foods": {
     "pan_integral": {
       "name": "Pan integral",
-      "per_100g": { "kcal": 247, "protein_g": 9.0, "fat_g": 3.4, "carbs_g": 41.0 },
+      "per_100g": {
+        "kcal": 247,
+        "protein_g": 9.0,
+        "fat_g": 3.4,
+        "carbs_g": 41.0
+      },
       "notes": "Estimación editable. Valores por 100 g."
     },
     "jamon_serrano": {
       "name": "Jamón serrano",
-      "per_100g": { "kcal": 250, "protein_g": 30.5, "fat_g": 14.0, "carbs_g": 0.5 },
+      "per_100g": {
+        "kcal": 250,
+        "protein_g": 30.5,
+        "fat_g": 14.0,
+        "carbs_g": 0.5
+      },
       "notes": "Estimación editable."
     },
     "aove": {
       "name": "Aceite de oliva virgen extra (AOVE)",
-      "per_100g": { "kcal": 884, "protein_g": 0.0, "fat_g": 100.0, "carbs_g": 0.0 },
+      "per_100g": {
+        "kcal": 884,
+        "protein_g": 0.0,
+        "fat_g": 100.0,
+        "carbs_g": 0.0
+      },
       "notes": "Estimación editable."
     },
     "fruta_generica": {
       "name": "Fruta (pieza genérica)",
-      "per_100g": { "kcal": 60, "protein_g": 0.6, "fat_g": 0.2, "carbs_g": 14.0 },
+      "per_100g": {
+        "kcal": 60,
+        "protein_g": 0.6,
+        "fat_g": 0.2,
+        "carbs_g": 14.0
+      },
       "notes": "Estimación editable. Valor medio orientativo; ajustar al producto real."
     },
     "platano": {
       "name": "Plátano",
-      "per_100g": { "kcal": 89, "protein_g": 1.1, "fat_g": 0.3, "carbs_g": 20.0 },
+      "per_100g": {
+        "kcal": 89,
+        "protein_g": 1.1,
+        "fat_g": 0.3,
+        "carbs_g": 20.0
+      },
       "notes": "Estimación editable. Peso comestible sin piel."
     },
     "yogur_proteina": {
       "name": "Yogur natural alto en proteína",
-      "per_100g": { "kcal": 63, "protein_g": 10.0, "fat_g": 1.8, "carbs_g": 1.8 },
+      "per_100g": {
+        "kcal": 63,
+        "protein_g": 10.0,
+        "fat_g": 1.8,
+        "carbs_g": 1.8
+      },
       "notes": "Estimación editable. Ajustar al producto concreto (ej. skyr/yogur proteico)."
     },
     "queso_fresco_batido_skyr": {
       "name": "Queso fresco batido o skyr",
-      "per_100g": { "kcal": 57, "protein_g": 10.0, "fat_g": 0.2, "carbs_g": 3.9 },
+      "per_100g": {
+        "kcal": 57,
+        "protein_g": 10.0,
+        "fat_g": 0.2,
+        "carbs_g": 3.9
+      },
       "notes": "Estimación editable. Ajustar al producto concreto."
     },
     "chocolate_negro": {
       "name": "Chocolate negro",
-      "per_100g": { "kcal": 560, "protein_g": 7.0, "fat_g": 42.0, "carbs_g": 35.0 },
+      "per_100g": {
+        "kcal": 560,
+        "protein_g": 7.0,
+        "fat_g": 42.0,
+        "carbs_g": 35.0
+      },
       "notes": "Estimación editable (orientado a 85% cacao)."
     },
     "avena": {
       "name": "Avena",
-      "per_100g": { "kcal": 375, "protein_g": 13.5, "fat_g": 7.0, "carbs_g": 59.0 },
+      "per_100g": {
+        "kcal": 375,
+        "protein_g": 13.5,
+        "fat_g": 7.0,
+        "carbs_g": 59.0
+      },
       "notes": "Estimación editable. Avena en seco."
     },
     "nueces": {
       "name": "Nueces",
-      "per_100g": { "kcal": 654, "protein_g": 15.0, "fat_g": 65.0, "carbs_g": 7.0 },
+      "per_100g": {
+        "kcal": 654,
+        "protein_g": 15.0,
+        "fat_g": 65.0,
+        "carbs_g": 7.0
+      },
       "notes": "Estimación editable. Peso comestible."
     },
     "arroz_blanco": {
       "name": "Arroz blanco",
-      "per_100g": { "kcal": 360, "protein_g": 7.0, "fat_g": 0.7, "carbs_g": 79.0 },
+      "per_100g": {
+        "kcal": 360,
+        "protein_g": 7.0,
+        "fat_g": 0.7,
+        "carbs_g": 79.0
+      },
       "notes": "Estimación editable. Peso en crudo."
     },
     "pechuga_pollo": {
       "name": "Pechuga de pollo",
-      "per_100g": { "kcal": 110, "protein_g": 23.0, "fat_g": 1.5, "carbs_g": 0.0 },
+      "per_100g": {
+        "kcal": 110,
+        "protein_g": 23.0,
+        "fat_g": 1.5,
+        "carbs_g": 0.0
+      },
       "notes": "Estimación editable. Peso en crudo."
     },
     "verduras_mix": {
       "name": "Verduras (mix)",
-      "per_100g": { "kcal": 30, "protein_g": 1.8, "fat_g": 0.3, "carbs_g": 5.0 },
+      "per_100g": {
+        "kcal": 30,
+        "protein_g": 1.8,
+        "fat_g": 0.3,
+        "carbs_g": 5.0
+      },
       "notes": "Estimación editable. Mix genérico de verduras."
     },
     "pasta": {
       "name": "Pasta",
-      "per_100g": { "kcal": 350, "protein_g": 12.0, "fat_g": 1.5, "carbs_g": 72.0 },
+      "per_100g": {
+        "kcal": 350,
+        "protein_g": 12.0,
+        "fat_g": 1.5,
+        "carbs_g": 72.0
+      },
       "notes": "Estimación editable. Peso en seco."
     },
     "ternera_picada_5": {
       "name": "Ternera picada 5% grasa",
-      "per_100g": { "kcal": 137, "protein_g": 21.0, "fat_g": 5.0, "carbs_g": 0.0 },
+      "per_100g": {
+        "kcal": 137,
+        "protein_g": 21.0,
+        "fat_g": 5.0,
+        "carbs_g": 0.0
+      },
       "notes": "Estimación editable. Peso en crudo."
     },
     "tomate_triturado": {
       "name": "Tomate triturado",
-      "per_100g": { "kcal": 32, "protein_g": 1.4, "fat_g": 0.2, "carbs_g": 5.5 },
+      "per_100g": {
+        "kcal": 32,
+        "protein_g": 1.4,
+        "fat_g": 0.2,
+        "carbs_g": 5.5
+      },
       "notes": "Estimación editable."
     },
     "boniato": {
       "name": "Boniato",
-      "per_100g": { "kcal": 86, "protein_g": 1.6, "fat_g": 0.1, "carbs_g": 20.0 },
+      "per_100g": {
+        "kcal": 86,
+        "protein_g": 1.6,
+        "fat_g": 0.1,
+        "carbs_g": 20.0
+      },
       "notes": "Estimación editable. Peso en crudo."
     },
     "pechuga_pavo": {
       "name": "Pechuga de pavo",
-      "per_100g": { "kcal": 108, "protein_g": 23.0, "fat_g": 1.0, "carbs_g": 0.5 },
+      "per_100g": {
+        "kcal": 108,
+        "protein_g": 23.0,
+        "fat_g": 1.0,
+        "carbs_g": 0.5
+      },
       "notes": "Estimación editable. Peso en crudo."
     },
     "tortilla_trigo": {
       "name": "Tortilla de trigo",
-      "per_100g": { "kcal": 310, "protein_g": 8.5, "fat_g": 7.0, "carbs_g": 52.0 },
+      "per_100g": {
+        "kcal": 310,
+        "protein_g": 8.5,
+        "fat_g": 7.0,
+        "carbs_g": 52.0
+      },
       "notes": "Estimación editable."
     },
     "pimiento_cebolla": {
       "name": "Pimiento y cebolla",
-      "per_100g": { "kcal": 30, "protein_g": 1.0, "fat_g": 0.2, "carbs_g": 6.0 },
+      "per_100g": {
+        "kcal": 30,
+        "protein_g": 1.0,
+        "fat_g": 0.2,
+        "carbs_g": 6.0
+      },
       "notes": "Estimación editable. Mix de pimiento y cebolla."
     },
     "yogur_natural": {
       "name": "Yogur natural",
-      "per_100g": { "kcal": 62, "protein_g": 3.8, "fat_g": 3.2, "carbs_g": 4.7 },
+      "per_100g": {
+        "kcal": 62,
+        "protein_g": 3.8,
+        "fat_g": 3.2,
+        "carbs_g": 4.7
+      },
       "notes": "Estimación editable. Yogur natural para salsa."
     },
     "cuscus": {
       "name": "Cuscús",
-      "per_100g": { "kcal": 350, "protein_g": 12.0, "fat_g": 0.6, "carbs_g": 73.0 },
+      "per_100g": {
+        "kcal": 350,
+        "protein_g": 12.0,
+        "fat_g": 0.6,
+        "carbs_g": 73.0
+      },
       "notes": "Estimación editable. Peso en seco."
     },
     "atun_natural_escurrido": {
       "name": "Atún al natural escurrido",
-      "per_100g": { "kcal": 116, "protein_g": 25.5, "fat_g": 1.0, "carbs_g": 0.0 },
+      "per_100g": {
+        "kcal": 116,
+        "protein_g": 25.5,
+        "fat_g": 1.0,
+        "carbs_g": 0.0
+      },
       "notes": "Estimación editable. Peso escurrido."
     },
     "lentejas_secas": {
       "name": "Lentejas secas",
-      "per_100g": { "kcal": 330, "protein_g": 24.0, "fat_g": 1.5, "carbs_g": 54.0 },
+      "per_100g": {
+        "kcal": 330,
+        "protein_g": 24.0,
+        "fat_g": 1.5,
+        "carbs_g": 54.0
+      },
       "notes": "Estimación editable. Peso en crudo."
     },
     "patata": {
       "name": "Patata",
-      "per_100g": { "kcal": 77, "protein_g": 2.0, "fat_g": 0.1, "carbs_g": 17.0 },
+      "per_100g": {
+        "kcal": 77,
+        "protein_g": 2.0,
+        "fat_g": 0.1,
+        "carbs_g": 17.0
+      },
       "notes": "Estimación editable. Peso en crudo."
     },
     "ternera_magra": {
       "name": "Ternera magra",
-      "per_100g": { "kcal": 120, "protein_g": 22.0, "fat_g": 3.5, "carbs_g": 0.0 },
+      "per_100g": {
+        "kcal": 120,
+        "protein_g": 22.0,
+        "fat_g": 3.5,
+        "carbs_g": 0.0
+      },
       "notes": "Estimación editable. Peso en crudo."
     },
     "huevo_entero": {
       "name": "Huevo entero",
-      "per_100g": { "kcal": 143, "protein_g": 12.7, "fat_g": 9.5, "carbs_g": 0.7 },
+      "per_100g": {
+        "kcal": 143,
+        "protein_g": 12.7,
+        "fat_g": 9.5,
+        "carbs_g": 0.7
+      },
       "unit_g": 60,
       "notes": "Estimación editable. unit_g = peso medio de una pieza comestible (sin cáscara)."
     },
     "clara_huevo": {
       "name": "Clara de huevo",
-      "per_100g": { "kcal": 52, "protein_g": 11.0, "fat_g": 0.2, "carbs_g": 0.7 },
+      "per_100g": {
+        "kcal": 52,
+        "protein_g": 11.0,
+        "fat_g": 0.2,
+        "carbs_g": 0.7
+      },
       "notes": "Estimación editable."
     },
     "salmon": {
       "name": "Salmón",
-      "per_100g": { "kcal": 200, "protein_g": 20.0, "fat_g": 13.0, "carbs_g": 0.0 },
+      "per_100g": {
+        "kcal": 200,
+        "protein_g": 20.0,
+        "fat_g": 13.0,
+        "carbs_g": 0.0
+      },
       "notes": "Estimación editable. Peso en crudo."
     },
     "merluza": {
       "name": "Merluza",
-      "per_100g": { "kcal": 82, "protein_g": 17.0, "fat_g": 0.8, "carbs_g": 0.0 },
+      "per_100g": {
+        "kcal": 82,
+        "protein_g": 17.0,
+        "fat_g": 0.8,
+        "carbs_g": 0.0
+      },
       "notes": "Estimación editable. Peso en crudo."
     },
     "tomate_lechuga": {
       "name": "Tomate y lechuga",
-      "per_100g": { "kcal": 20, "protein_g": 1.0, "fat_g": 0.2, "carbs_g": 3.5 },
+      "per_100g": {
+        "kcal": 20,
+        "protein_g": 1.0,
+        "fat_g": 0.2,
+        "carbs_g": 3.5
+      },
       "notes": "Estimación editable. Mix para hamburguesa/wrap."
     },
     "higado_ternera": {
       "name": "Hígado de ternera",
-      "per_100g": { "kcal": 135, "protein_g": 20.0, "fat_g": 3.6, "carbs_g": 3.9 },
+      "per_100g": {
+        "kcal": 135,
+        "protein_g": 20.0,
+        "fat_g": 3.6,
+        "carbs_g": 3.9
+      },
       "notes": "Estimación editable. Peso en crudo."
     },
     "cebolla": {
       "name": "Cebolla",
-      "per_100g": { "kcal": 40, "protein_g": 1.1, "fat_g": 0.1, "carbs_g": 9.0 },
+      "per_100g": {
+        "kcal": 40,
+        "protein_g": 1.1,
+        "fat_g": 0.1,
+        "carbs_g": 9.0
+      },
       "notes": "Estimación editable. Peso en crudo."
     }
   },
@@ -202,34 +369,66 @@
       "id": "desayuno",
       "name": "Desayuno",
       "items": [
-        { "food_id": "pan_integral", "grams": 100 },
-        { "food_id": "jamon_serrano", "grams": 80 },
-        { "food_id": "aove", "grams": 15 },
+        {
+          "food_id": "pan_integral",
+          "grams": 100
+        },
+        {
+          "food_id": "jamon_serrano",
+          "grams": 80
+        },
+        {
+          "food_id": "aove",
+          "grams": 15
+        },
         {
           "food_id": "fruta_generica",
           "unit": "pieza",
           "unit_g": 150,
           "notes": "Peso comestible configurable por pieza. Cambia food_id a platano u otra fruta si lo prefieres."
         },
-        { "food_id": "yogur_proteina", "grams": 250 }
+        {
+          "food_id": "yogur_proteina",
+          "grams": 250
+        }
       ]
     },
     {
       "id": "almuerzo",
       "name": "Almuerzo",
       "items": [
-        { "food_id": "queso_fresco_batido_skyr", "grams": 200 },
-        { "food_id": "chocolate_negro", "grams": 15 }
+        {
+          "food_id": "queso_fresco_batido_skyr",
+          "grams": 200
+        },
+        {
+          "food_id": "chocolate_negro",
+          "grams": 15
+        }
       ]
     },
     {
       "id": "merienda",
       "name": "Merienda",
       "items": [
-        { "food_id": "yogur_proteina", "grams": 250 },
-        { "food_id": "avena", "grams": 60 },
-        { "food_id": "platano", "unit": "pieza", "unit_g": 120, "notes": "Peso comestible configurable por pieza." },
-        { "food_id": "nueces", "grams": 15 }
+        {
+          "food_id": "yogur_proteina",
+          "grams": 250
+        },
+        {
+          "food_id": "avena",
+          "grams": 60
+        },
+        {
+          "food_id": "platano",
+          "unit": "pieza",
+          "unit_g": 120,
+          "notes": "Peso comestible configurable por pieza."
+        },
+        {
+          "food_id": "nueces",
+          "grams": 15
+        }
       ]
     }
   ],
@@ -240,114 +439,241 @@
         "name": "Arroz con pollo y verduras",
         "category": "lunch",
         "ingredients": [
-          { "food_id": "arroz_blanco", "grams": 120 },
-          { "food_id": "pechuga_pollo", "grams": 200 },
-          { "food_id": "verduras_mix", "grams": 200 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "arroz_blanco",
+            "grams": 80
+          },
+          {
+            "food_id": "pechuga_pollo",
+            "grams": 140
+          },
+          {
+            "food_id": "verduras_mix",
+            "grams": 200
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
         "instructions": "Cuece el arroz. Saltea el pollo en tiras y añade las verduras. Mezcla todo y aliña con AOVE.",
         "prep_minutes": 25,
-        "tags": ["arroz", "pollo", "batch-cooking"]
+        "tags": [
+          "arroz",
+          "pollo",
+          "batch-cooking"
+        ]
       },
       {
         "id": "lunch_pasta_bolonesa_ternera",
         "name": "Pasta con boloñesa de ternera",
         "category": "lunch",
         "ingredients": [
-          { "food_id": "pasta", "grams": 110 },
-          { "food_id": "ternera_picada_5", "grams": 200 },
-          { "food_id": "tomate_triturado", "grams": 150 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "pasta",
+            "grams": 85
+          },
+          {
+            "food_id": "ternera_picada_5",
+            "grams": 130
+          },
+          {
+            "food_id": "tomate_triturado",
+            "grams": 150
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
-        "instructions": "Cuece la pasta. Dora la ternera picada, añade el tomate y cocina unos minutos. Sirve la salsa sobre la pasta con AOVE.",
+        "instructions": "Cuece la pasta. Dora la ternera picada, añade el tomate y cocina unos minutos. Sirve la salsa sobre la pasta.",
         "prep_minutes": 25,
-        "tags": ["pasta", "ternera"]
+        "tags": [
+          "pasta",
+          "ternera"
+        ]
       },
       {
         "id": "lunch_pavo_boniato",
         "name": "Pavo con boniato",
         "category": "lunch",
         "ingredients": [
-          { "food_id": "boniato", "grams": 450 },
-          { "food_id": "pechuga_pavo", "grams": 250 },
-          { "food_id": "verduras_mix", "grams": 200 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "boniato",
+            "grams": 340
+          },
+          {
+            "food_id": "pechuga_pavo",
+            "grams": 140
+          },
+          {
+            "food_id": "verduras_mix",
+            "grams": 200
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
         "instructions": "Hornea o cuece el boniato. Cocina el pavo a la plancha y saltea las verduras. Sirve con AOVE.",
         "prep_minutes": 30,
-        "tags": ["boniato", "pavo"]
+        "tags": [
+          "boniato",
+          "pavo"
+        ]
       },
       {
         "id": "lunch_fajitas_pollo",
         "name": "Fajitas de pollo",
         "category": "lunch",
         "ingredients": [
-          { "food_id": "tortilla_trigo", "grams": 120 },
-          { "food_id": "pechuga_pollo", "grams": 220 },
-          { "food_id": "pimiento_cebolla", "grams": 200 },
-          { "food_id": "yogur_natural", "grams": 50 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "tortilla_trigo",
+            "grams": 110
+          },
+          {
+            "food_id": "pechuga_pollo",
+            "grams": 130
+          },
+          {
+            "food_id": "pimiento_cebolla",
+            "grams": 200
+          },
+          {
+            "food_id": "yogur_natural",
+            "grams": 50
+          }
         ],
         "instructions": "Saltea el pollo con pimiento y cebolla. Rellena las tortillas y añade yogur natural como salsa.",
         "prep_minutes": 20,
-        "tags": ["pollo", "tortilla", "rápido"]
+        "tags": [
+          "pollo",
+          "tortilla",
+          "rápido"
+        ]
       },
       {
         "id": "lunch_cuscus_pollo",
         "name": "Cuscús con pollo",
         "category": "lunch",
         "ingredients": [
-          { "food_id": "cuscus", "grams": 115 },
-          { "food_id": "pechuga_pollo", "grams": 220 },
-          { "food_id": "verduras_mix", "grams": 200 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "cuscus",
+            "grams": 90
+          },
+          {
+            "food_id": "pechuga_pollo",
+            "grams": 140
+          },
+          {
+            "food_id": "verduras_mix",
+            "grams": 200
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
         "instructions": "Hidrata el cuscús. Saltea el pollo y las verduras, mezcla con el cuscús y aliña con AOVE.",
         "prep_minutes": 20,
-        "tags": ["cuscus", "pollo", "rápido"]
+        "tags": [
+          "cuscus",
+          "pollo",
+          "rápido"
+        ]
       },
       {
         "id": "lunch_arroz_atun_tomate",
         "name": "Arroz con atún y tomate",
         "category": "lunch",
         "ingredients": [
-          { "food_id": "arroz_blanco", "grams": 120 },
-          { "food_id": "atun_natural_escurrido", "grams": 180 },
-          { "food_id": "tomate_triturado", "grams": 200 },
-          { "food_id": "verduras_mix", "grams": 100 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "arroz_blanco",
+            "grams": 80
+          },
+          {
+            "food_id": "atun_natural_escurrido",
+            "grams": 120
+          },
+          {
+            "food_id": "tomate_triturado",
+            "grams": 200
+          },
+          {
+            "food_id": "verduras_mix",
+            "grams": 100
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
         "instructions": "Cuece el arroz. Calienta el tomate con las verduras, añade el atún escurrido y mezcla con el arroz. Aliña con AOVE.",
         "prep_minutes": 20,
-        "tags": ["arroz", "pescado", "rápido"]
+        "tags": [
+          "arroz",
+          "pescado",
+          "rápido"
+        ]
       },
       {
         "id": "lunch_lentejas_pollo",
         "name": "Lentejas con pollo",
         "category": "lunch",
         "ingredients": [
-          { "food_id": "lentejas_secas", "grams": 120 },
-          { "food_id": "pechuga_pollo", "grams": 200 },
-          { "food_id": "verduras_mix", "grams": 200 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "lentejas_secas",
+            "grams": 110
+          },
+          {
+            "food_id": "pechuga_pollo",
+            "grams": 90
+          },
+          {
+            "food_id": "verduras_mix",
+            "grams": 200
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
         "instructions": "Cuece las lentejas. Saltea el pollo y las verduras, incorpora las lentejas y termina con AOVE.",
         "prep_minutes": 35,
-        "tags": ["legumbre", "pollo", "batch-cooking"]
+        "tags": [
+          "legumbre",
+          "pollo",
+          "batch-cooking"
+        ]
       },
       {
         "id": "lunch_ternera_patatas",
         "name": "Ternera con patatas",
         "category": "lunch",
         "ingredients": [
-          { "food_id": "patata", "grams": 500 },
-          { "food_id": "ternera_magra", "grams": 200 },
-          { "food_id": "verduras_mix", "grams": 200 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "patata",
+            "grams": 350
+          },
+          {
+            "food_id": "ternera_magra",
+            "grams": 140
+          },
+          {
+            "food_id": "verduras_mix",
+            "grams": 200
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
         "instructions": "Cuece u hornea las patatas. Cocina la ternera a la plancha y acompaña con verduras y AOVE.",
         "prep_minutes": 30,
-        "tags": ["patata", "ternera"]
+        "tags": [
+          "patata",
+          "ternera"
+        ]
       }
     ],
     "dinner": [
@@ -356,111 +682,226 @@
         "name": "Ternera con patata",
         "category": "dinner",
         "ingredients": [
-          { "food_id": "patata", "grams": 200 },
-          { "food_id": "ternera_magra", "grams": 180 },
-          { "food_id": "verduras_mix", "grams": 250 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "patata",
+            "grams": 350
+          },
+          {
+            "food_id": "ternera_magra",
+            "grams": 130
+          },
+          {
+            "food_id": "verduras_mix",
+            "grams": 250
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
         "instructions": "Cuece u hornea la patata. Cocina la ternera a la plancha y sirve con verduras y AOVE.",
         "prep_minutes": 25,
-        "tags": ["patata", "ternera"]
+        "tags": [
+          "patata",
+          "ternera"
+        ]
       },
       {
         "id": "dinner_tortilla_patata_proteica",
         "name": "Tortilla de patata proteica",
         "category": "dinner",
         "ingredients": [
-          { "food_id": "huevo_entero", "units": 3 },
-          { "food_id": "clara_huevo", "grams": 200 },
-          { "food_id": "patata", "grams": 150 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "huevo_entero",
+            "units": 2
+          },
+          {
+            "food_id": "clara_huevo",
+            "grams": 150
+          },
+          {
+            "food_id": "patata",
+            "grams": 380
+          }
         ],
         "instructions": "Cocina la patata (microondas o sartén con poco aceite). Bate huevos y claras, mezcla con la patata y cuaja la tortilla.",
         "prep_minutes": 20,
-        "tags": ["huevo", "patata", "rápido"]
+        "tags": [
+          "huevo",
+          "patata",
+          "rápido"
+        ]
       },
       {
         "id": "dinner_salmon_patata_verduras",
         "name": "Salmón con patata y verduras",
         "category": "dinner",
         "ingredients": [
-          { "food_id": "salmon", "grams": 180 },
-          { "food_id": "patata", "grams": 100 },
-          { "food_id": "verduras_mix", "grams": 200 }
+          {
+            "food_id": "salmon",
+            "grams": 100
+          },
+          {
+            "food_id": "patata",
+            "grams": 360
+          },
+          {
+            "food_id": "verduras_mix",
+            "grams": 200
+          }
         ],
         "instructions": "Hornea o cocina el salmón a la plancha. Acompaña con patata cocida y verduras.",
         "prep_minutes": 25,
-        "tags": ["pescado", "salmon"]
+        "tags": [
+          "pescado",
+          "salmon"
+        ]
       },
       {
         "id": "dinner_merluza_patatas",
         "name": "Merluza con patatas",
         "category": "dinner",
         "ingredients": [
-          { "food_id": "merluza", "grams": 250 },
-          { "food_id": "patata", "grams": 250 },
-          { "food_id": "verduras_mix", "grams": 200 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "merluza",
+            "grams": 200
+          },
+          {
+            "food_id": "patata",
+            "grams": 360
+          },
+          {
+            "food_id": "verduras_mix",
+            "grams": 200
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
         "instructions": "Cocina la merluza al horno o a la plancha. Sirve con patata y verduras aliñadas con AOVE.",
         "prep_minutes": 25,
-        "tags": ["pescado", "blanco"]
+        "tags": [
+          "pescado",
+          "blanco"
+        ]
       },
       {
         "id": "dinner_hamburguesa_pollo_casera",
         "name": "Hamburguesa casera de pollo",
         "category": "dinner",
         "ingredients": [
-          { "food_id": "pechuga_pollo", "grams": 200 },
-          { "food_id": "pan_integral", "grams": 80 },
-          { "food_id": "tomate_lechuga", "grams": 100 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "pechuga_pollo",
+            "grams": 120
+          },
+          {
+            "food_id": "pan_integral",
+            "grams": 160
+          },
+          {
+            "food_id": "tomate_lechuga",
+            "grams": 100
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
         "instructions": "Forma la hamburguesa con el pollo picado o fileteado fino y cocínala a la plancha. Monta con pan integral, tomate y lechuga.",
         "prep_minutes": 20,
-        "tags": ["pollo", "rápido"]
+        "tags": [
+          "pollo",
+          "rápido"
+        ]
       },
       {
         "id": "dinner_wrap_pollo",
         "name": "Wrap de pollo",
         "category": "dinner",
         "ingredients": [
-          { "food_id": "tortilla_trigo", "grams": 80 },
-          { "food_id": "pechuga_pollo", "grams": 180 },
-          { "food_id": "verduras_mix", "grams": 100 },
-          { "food_id": "yogur_natural", "grams": 50 }
+          {
+            "food_id": "tortilla_trigo",
+            "grams": 120
+          },
+          {
+            "food_id": "pechuga_pollo",
+            "grams": 120
+          },
+          {
+            "food_id": "verduras_mix",
+            "grams": 100
+          },
+          {
+            "food_id": "yogur_natural",
+            "grams": 50
+          }
         ],
         "instructions": "Cocina el pollo a la plancha, saltea ligeramente las verduras y rellena la tortilla. Añade yogur natural como salsa.",
         "prep_minutes": 15,
-        "tags": ["pollo", "wrap", "rápido"]
+        "tags": [
+          "pollo",
+          "wrap",
+          "rápido"
+        ]
       },
       {
         "id": "dinner_pollo_boniato",
         "name": "Pollo con boniato",
         "category": "dinner",
         "ingredients": [
-          { "food_id": "pechuga_pollo", "grams": 200 },
-          { "food_id": "boniato", "grams": 200 },
-          { "food_id": "verduras_mix", "grams": 200 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "pechuga_pollo",
+            "grams": 140
+          },
+          {
+            "food_id": "boniato",
+            "grams": 330
+          },
+          {
+            "food_id": "verduras_mix",
+            "grams": 200
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
         "instructions": "Hornea o cuece el boniato. Cocina el pollo a la plancha y acompaña con verduras y AOVE.",
         "prep_minutes": 25,
-        "tags": ["pollo", "boniato"]
+        "tags": [
+          "pollo",
+          "boniato"
+        ]
       },
       {
         "id": "dinner_higado_ternera_encebollado",
         "name": "Hígado de ternera encebollado",
         "category": "dinner",
         "ingredients": [
-          { "food_id": "higado_ternera", "grams": 150 },
-          { "food_id": "patata", "grams": 200 },
-          { "food_id": "cebolla", "grams": 150 },
-          { "food_id": "aove", "grams": 5 }
+          {
+            "food_id": "higado_ternera",
+            "grams": 150
+          },
+          {
+            "food_id": "patata",
+            "grams": 320
+          },
+          {
+            "food_id": "cebolla",
+            "grams": 150
+          },
+          {
+            "food_id": "aove",
+            "grams": 5
+          }
         ],
         "instructions": "Cuece u hornea la patata. Pocha la cebolla con AOVE, añade el hígado fileteado y cocina a fuego medio hasta el punto deseado.",
         "prep_minutes": 25,
-        "tags": ["higado", "ternera"],
+        "tags": [
+          "higado",
+          "ternera"
+        ],
         "max_per_week": 1
       }
     ]
@@ -473,5 +914,17 @@
       "max_per_week": 1,
       "reason": "Limitar hígado a una vez por semana."
     }
-  ]
+  ],
+  "adjustment": {
+    "enabled": false,
+    "evaluation_days": 21,
+    "min_weight_records": 10,
+    "min_days_since_last_adjustment": 21,
+    "weekly_loss_target_min_kg": 0.3,
+    "weekly_loss_target_max_kg": 0.5,
+    "deficit_reduction_pct": 0.05,
+    "min_kcal_limit": 0,
+    "apply_reduction_to": "carbs_only",
+    "keep_fixed_meals_intact": true
+  }
 }

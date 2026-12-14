@@ -400,6 +400,17 @@ def compute_fixed_meals(cfg: dict[str, Any]) -> list[FixedMeal]:
     return meals
 
 
+def round_to_step(value: float, step: int = 1) -> float:
+    """Round a number to nearest step (step>=1)."""
+    try:
+        step = int(step)
+    except Exception:
+        step = 1
+    if step <= 0:
+        return float(value)
+    return float(int(round(float(value) / step)) * step)
+
+
 def fixed_meals_total(cfg: dict[str, Any]) -> Macros:
     total = Macros()
     for meal in compute_fixed_meals(cfg):
@@ -969,71 +980,130 @@ def weekly_weight_trend(entries: list[dict[str, Any]], min_days: int = 21, windo
     }
 
 
-def calculate_calorie_adjustment(cfg: dict[str, Any], trend: dict[str, Any]) -> dict[str, Any] | None:
-    """Return proposed adjustment dict or None if no adjustment applies.
+def calculate_calorie_adjustment(
+    cfg: dict[str, Any],
+    trend: dict[str, Any],
+    adherence: dict[str, Any] | None = None,
+    abdomen_trend: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Return proposed adjustment dict or None.
 
-    Per spec: if weekly loss < target min for evaluation period and adherence confirmed,
-    reduce calories by configured pct, all from carbs. Proteins/fats unchanged.
+    Statuses: proposed_reduction, no_change, suggest_increase_review, blocked
     """
-    adj_cfg = cfg.get("adjustment", {})
-    if not bool(adj_cfg.get("enabled", False)):
-        return {"status": "disabled", "reason": "Ajuste dinámico deshabilitado en configuración."}
+    adj = cfg.get("adjustment", {})
+    if not bool(adj.get("enabled", False)):
+        return None
+    if not trend or trend.get("span_days", 0) < int(adj.get("evaluation_days", 21)) - 1:
+        return None
+    entries = int(trend.get("entries", 0))
+    if entries < int(adj.get("min_weight_records", 10)):
+        return None
 
-    min_kcal = float(adj_cfg.get("min_kcal_limit", 0))
-    if min_kcal <= 0:
-        return {"status": "blocked", "reason": "Límite calórico inferior no definido por el usuario (adjustment.min_kcal_limit)."}
+    weekly_loss_kg = -float(trend["weekly_kg"])  # positive when losing weight
+    loss_min = float(adj.get("weekly_loss_min_kg", 0.3))
+    loss_max = float(adj.get("weekly_loss_max_kg", 0.5))
+    current = {k: float(cfg["targets"][k]) for k in ("kcal", "protein_g", "fat_g", "carbs_g")}
 
-    weekly_kg = float(trend["weekly_kg"])  # negative means loss
-    loss_kg = -weekly_kg
-    min_loss = float(adj_cfg.get("weekly_loss_target_min_kg", 0.3))
-    max_loss = float(adj_cfg.get("weekly_loss_target_max_kg", 0.5))
-    pct = float(adj_cfg.get("deficit_reduction_pct", 0.05))
-
-    current_kcal = float(cfg["targets"]["kcal"])
-    if loss_kg < min_loss:
-        new_kcal = round(current_kcal * (1.0 - pct), 1)
-        if new_kcal < min_kcal:
+    # Guardrails: insufficient adherence / not enough real data quality
+    if adherence is not None:
+        if not adherence.get("sufficient", False):
             return {
-                "status": "blocked",
-                "reason": f"El ajuste propuesto ({new_kcal:.0f} kcal) quedaría por debajo del límite mínimo ({min_kcal:.0f} kcal).",
-                "current_kcal": current_kcal,
-                "proposed_kcal": new_kcal,
-                "min_kcal_limit": min_kcal,
+                "status": "no_change",
+                "reason": "Adherencia insuficiente o poco registrada en el periodo; se recopilan más datos antes de ajustar.",
+                "current": current,
+                "proposed": current,
+                "weekly_loss_kg": weekly_loss_kg,
             }
-        delta_kcal = current_kcal - new_kcal
-        carb_delta_g = delta_kcal / 4.0
-        new_carbs = round(float(cfg["targets"]["carbs_g"]) - carb_delta_g, 1)
-        return {
-            "status": "proposed_reduction",
-            "reason": f"Pérdida media {loss_kg:.2f} kg/semana (< {min_loss:.2f} kg/semana).",
-            "current": {
-                "kcal": current_kcal,
-                "protein_g": float(cfg["targets"]["protein_g"]),
-                "fat_g": float(cfg["targets"]["fat_g"]),
-                "carbs_g": float(cfg["targets"]["carbs_g"]),
-            },
-            "proposed": {
-                "kcal": new_kcal,
-                "protein_g": float(cfg["targets"]["protein_g"]),
-                "fat_g": float(cfg["targets"]["fat_g"]),
-                "carbs_g": new_carbs,
-            },
-            "delta_kcal": -delta_kcal,
-            "delta_carbs_g": -carb_delta_g,
-            "weekly_loss_kg": loss_kg,
-        }
+        if adherence.get("poor", False):
+            return {
+                "status": "no_change",
+                "reason": "Adherencia baja en el periodo evaluado; no se propone reducción calórica automática.",
+                "current": current,
+                "proposed": current,
+                "weekly_loss_kg": weekly_loss_kg,
+            }
 
-    if loss_kg > max_loss:
+    if weekly_loss_kg < 0:
         return {
             "status": "suggest_increase_review",
-            "reason": f"Pérdida media {loss_kg:.2f} kg/semana (> {max_loss:.2f} kg/semana). Revisar al alza si se mantiene.",
-            "weekly_loss_kg": loss_kg,
+            "reason": "Tendencia al alza en el periodo evaluado; revisar adherencia antes de subir calorías.",
+            "current": current,
+            "proposed": current,
+            "weekly_loss_kg": weekly_loss_kg,
         }
 
+    abdomen_decreasing = bool(abdomen_trend and float(abdomen_trend.get("delta_cm", 0)) <= -1.0)
+
+    if loss_min <= weekly_loss_kg <= loss_max:
+        return {
+            "status": "no_change",
+            "reason": f"Pérdida media {weekly_loss_kg:.2f} kg/semana (dentro de {loss_min:.2f}-{loss_max:.2f}).",
+            "current": current,
+            "proposed": current,
+            "weekly_loss_kg": weekly_loss_kg,
+        }
+
+    if weekly_loss_kg > loss_max:
+        return {
+            "status": "suggest_increase_review",
+            "reason": (
+                f"Pérdida media {weekly_loss_kg:.2f} kg/semana (> {loss_max:.2f}). "
+                "Considerar revisión al alza por rendimiento/hambre/recuperación (no automático)."
+            ),
+            "current": current,
+            "proposed": current,
+            "weekly_loss_kg": weekly_loss_kg,
+        }
+
+    # loss too slow
+    if abdomen_decreasing and abs(weekly_loss_kg) < 0.15:
+        return {
+            "status": "no_change",
+            "reason": "Peso estable pero abdomen disminuyendo; mantener objetivo temporalmente y recopilar más datos.",
+            "current": current,
+            "proposed": current,
+            "weekly_loss_kg": weekly_loss_kg,
+        }
+
+    # propose reduction
+    min_kcal = float(adj.get("min_kcal_limit", 0))
+    if min_kcal <= 0:
+        return {
+            "status": "blocked",
+            "reason": "Límite calórico inferior no definido por el usuario (adjustment.min_kcal_limit).",
+            "current": current,
+            "proposed": current,
+            "weekly_loss_kg": weekly_loss_kg,
+        }
+
+    reduction_pct = float(adj.get("calorie_reduction_pct", 0.05))
+    new_kcal = round_to_step(current["kcal"] * (1.0 - reduction_pct), int(adj.get("rounding_kcal_step", 5)))
+    if new_kcal < min_kcal:
+        return {
+            "status": "blocked",
+            "reason": f"La reducción del {reduction_pct*100:.0f}% bajaría de {min_kcal:.0f} kcal (límite inferior configurado).",
+            "current": current,
+            "proposed": current,
+            "weekly_loss_kg": weekly_loss_kg,
+        }
+
+    delta_kcal = new_kcal - current["kcal"]  # negative
+    delta_carbs_g = delta_kcal / 4.0
+    new_carbs = round_to_step(current["carbs_g"] + delta_carbs_g, 1)
+    proposed = {
+        "kcal": float(new_kcal),
+        "protein_g": float(current["protein_g"]),
+        "fat_g": float(current["fat_g"]),
+        "carbs_g": float(new_carbs),
+    }
     return {
-        "status": "no_change",
-        "reason": f"Pérdida media {loss_kg:.2f} kg/semana dentro del rango objetivo ({min_loss:.2f}-{max_loss:.2f}).",
-        "weekly_loss_kg": loss_kg,
+        "status": "proposed_reduction",
+        "reason": f"Pérdida media {weekly_loss_kg:.2f} kg/semana (< {loss_min:.2f} kg/semana).",
+        "current": current,
+        "proposed": proposed,
+        "delta_kcal": float(delta_kcal),
+        "delta_carbs_g": float(delta_carbs_g),
+        "weekly_loss_kg": weekly_loss_kg,
     }
 
 

@@ -5,9 +5,8 @@ from datetime import datetime, timedelta
 
 import pytz
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import ContextTypes
+from telegram.ext import ContextTypes, ConversationHandler
 
-import collage as col
 import db
 import diet
 from copy import deepcopy
@@ -144,51 +143,76 @@ def _regenerate_menu(fecha_local: str, keep_lunch: bool, keep_dinner: bool) -> t
     return cfg, saved
 
 
+def _peso_pendiente_key(fecha: str) -> str:
+    return f"pending_weight:{fecha}"
+
+
+def _peso_confirm_keyboard(fecha: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Sí, sustituir", callback_data=f"peso:replace:{fecha}"),
+         InlineKeyboardButton("No", callback_data=f"peso:cancel:{fecha}")]
+    ])
+
+
 # --- HANDLERS DE MENSAJES Y TEXTO ---
 
 
 @solo_yo
 async def guardar_peso_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    texto = update.message.text.strip()
+    texto = (update.message.text or "").strip()
+
+    # Si hay flujo de medidas activo, este texto no es un peso.
+    if await manejar_flujo_medidas(update, context):
+        return
+
     try:
         peso = float(texto.replace(",", "."))
         if not (30 < peso < 300):
             raise ValueError()
 
-        db.guardar_peso(peso)
-        pesos = db.pesos_semana_actual()
-        media = sum(pesos) / len(pesos)
-
-        # Obtenemos el día de la semana según el reloj de Madrid
         ahora = datetime.now(TZ_MADRID)
-        es_domingo = ahora.weekday() == 6
+        fecha_hoy = ahora.strftime("%Y-%m-%d")
+        anio_actual, semana_actual, _ = ahora.isocalendar()
 
-        # Tendencia de peso (extra, no intrusiva)
+        result = db.guardar_peso(peso, fecha=fecha_hoy, sustituir=False)
+        if result["status"] == "duplicate":
+            context.user_data[_peso_pendiente_key(fecha_hoy)] = {"peso": peso, "fecha": fecha_hoy}
+            await update.message.reply_text(
+                f"Ya hay un peso registrado hoy ({fecha_hoy}): *{result['previous']:.2f} kg*.\n"
+                f"¿Quieres sustituirlo por *{peso:.2f} kg*?",
+                parse_mode="Markdown",
+                reply_markup=_peso_confirm_keyboard(fecha_hoy),
+            )
+            return
+
+        # Recalcular semana actual (idempotente) tras guardar/sustituir.
+        db.recalcular_historico_semana(anio_actual, semana_actual)
+        db.cerrar_semanas_pendientes(anio_actual, semana_actual)
+
+        pesos = db.pesos_semana_actual()
+        media = sum(pesos) / len(pesos) if pesos else peso
+        es_domingo = ahora.weekday() == 6
         trend = calcular_tendencia_peso()
 
         if es_domingo:
-            fecha_hoy = ahora.strftime("%Y-%m-%d")
-            db.guardar_historico(fecha_hoy, media)
-
+            cierre = db.recalcular_historico_semana(anio_actual, semana_actual)
+            media_final = cierre["media_peso"] if cierre else media
             msg = (
-                f"✅ *{peso} kg* guardado.\n\n"
-                f"🏁 *¡CIERRE DE SEMANA AUTOMÁTICO!*\n"
-                f"📊 Media final guardada: *{media:.2f} kg* ({len(pesos)} días)."
+                f"✅ *{peso:.2f} kg* guardado.\n\n"
+                f"🏁 *Cierre de semana (ISO)*\n"
+                f"📊 Media semanal: *{media_final:.2f} kg* ({len(pesos)} días con registro)."
             )
-            if trend:
-                msg += f"\n\n{trend}"
-            msg += "\n\n📸 Ahora envíame las *3 fotos de progreso* seguidas (frente, perfil, espalda) para montar el collage."
-            await update.message.reply_text(msg, parse_mode="Markdown")
         else:
             msg = (
-                f"✅ *{peso} kg* guardado.\n"
+                f"✅ *{peso:.2f} kg* guardado.\n"
                 f"📊 Media provisional de la semana ({len(pesos)} registros): *{media:.2f} kg*"
             )
-            if trend:
-                msg += f"\n\n{trend}"
-            await update.message.reply_text(msg, parse_mode="Markdown")
+        if trend:
+            msg += f"\n\n{trend}"
+        await update.message.reply_text(msg, parse_mode="Markdown")
+
     except ValueError:
-        await update.message.reply_text("❌ Número no válido. Envía solo el peso (ej: `96.2`)", parse_mode="Markdown")
+        await update.message.reply_text("❌ Número no válido. Envía solo el peso (ej: `96.2`) o usa /medidas para registrar medidas.", parse_mode="Markdown")
     except diet.DietConfigError as e:
         logger.error(f"Error de configuración de dieta: {e}")
         await update.message.reply_text(
@@ -197,34 +221,43 @@ async def guardar_peso_handler(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 @solo_yo
-async def recibir_foto_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    foto_file = await update.message.photo[-1].get_file()
-    foto_bytes = await foto_file.download_as_bytearray()
-
-    # Guardamos en disco y comprobamos el estado de la cola
-    col.guardar_foto(bytes(foto_bytes))
-    num_fotos = col.fotos_recibidas()
-
-    if num_fotos < 3:
-        await update.message.reply_text(f"📸 Foto guardada ({num_fotos}/3). Mándame la siguiente.")
-    else:
-        await update.message.reply_text("⏳ ¡Tercera foto recibida! Procesando tu edit semanal...")
-        pesos = db.pesos_semana_actual()
-
-        # Si por casualidad procesas las fotos el lunes por retraso, pasamos un fallback de seguridad
-        ruta_edit = col.generar_collage(pesos if pesos else [0.0])
-
-        if ruta_edit and os.path.exists(ruta_edit):
-            # Usamos 'with' para cerrar correctamente el descriptor del archivo y evitar fugas en el VPS
-            with open(ruta_edit, "rb") as foto_archivo:
-                await update.message.reply_photo(
-                    photo=foto_archivo,
-                    caption="🔥 *¡Tu progreso de la semana está listo!*\nLas fotos temporales han sido eliminadas del VPS.",
-                    parse_mode="Markdown",
-                )
-            col.limpiar_fotos()
-        else:
-            await update.message.reply_text("❌ Error o faltan fotos temporales para generar el collage.")
+async def callback_peso(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query:
+        return
+    await query.answer()
+    data = query.data or ""
+    if not data.startswith("peso:"):
+        return
+    _, action, fecha = data.split(":", 2)
+    key = _peso_pendiente_key(fecha)
+    pending = context.user_data.get(key)
+    if action == "cancel":
+        context.user_data.pop(key, None)
+        await query.edit_message_text("Operación cancelada. Se mantiene el peso original.")
+        return
+    if action == "replace":
+        if not pending:
+            await query.edit_message_text("No hay un peso pendiente de confirmar (puede haber caducado). Envía el peso de nuevo.")
+            return
+        peso = float(pending["peso"])
+        result = db.guardar_peso(peso, fecha=fecha, sustituir=True)
+        context.user_data.pop(key, None)
+        dt = datetime.strptime(fecha, "%Y-%m-%d")
+        anio, semana, _ = dt.isocalendar()
+        db.recalcular_historico_semana(anio, semana)
+        db.cerrar_semanas_pendientes()
+        pesos = db.pesos_por_semana(semana, anio)
+        media = sum(pesos) / len(pesos) if pesos else peso
+        trend = calcular_tendencia_peso()
+        msg = (
+            f"✅ Peso de {fecha} sustituido: *{result['previous']:.2f} kg* → *{result['new']:.2f} kg*.\n"
+            f"📊 Media de la semana ({len(pesos)} registros): *{media:.2f} kg*"
+        )
+        if trend:
+            msg += f"\n\n{trend}"
+        await query.edit_message_text(msg, parse_mode="Markdown")
+        return
 
 
 # --- HANDLERS DE COMANDOS (PESO) ---
@@ -247,18 +280,16 @@ async def comando_semana(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @solo_yo
 async def comando_historico(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # Cierre/recalculo idempotente hasta la semana anterior a la actual
+    db.cerrar_semanas_pendientes()
     historico = db.obtener_historico(12)
     if not historico:
-        await update.message.reply_text("El historial está vacío.")
+        await update.message.reply_text("No hay semanas cerradas todavía.")
         return
 
     lineas = []
     for r in reversed(historico):
-        # Si la media es 0.0 significa que es una semana fantasma auto-rellenada
-        if r["media_peso"] == 0.0:
-            lineas.append(f"  • {r['fecha_cierre']}: ❌ *Sin registros*")
-        else:
-            lineas.append(f"  • {r['fecha_cierre']}: *{r['media_peso']} kg*")
+        lineas.append(f"  • {r['fecha_cierre']}: *{r['media_peso']} kg*")
 
     trend = calcular_tendencia_peso()
     msg = "📉 *Histórico (últimas semanas):*\n" + "\n".join(lineas)
@@ -271,7 +302,11 @@ async def comando_historico(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def comando_borrar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     eliminado = db.borrar_ultimo_peso()
     if eliminado:
-        await update.message.reply_text(f"🗑️ Último peso registrado ({eliminado} kg) eliminado.")
+        try:
+            db.cerrar_semanas_pendientes()
+        except Exception:
+            pass
+        await update.message.reply_text(f"🗑️ Último peso registrado ({eliminado} kg) eliminado. Se ha recalculado el histórico semanal.")
     else:
         await update.message.reply_text("No hay pesos que borrar.")
 
@@ -287,12 +322,6 @@ async def comando_backup(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 @solo_yo
-async def comando_resetfotos(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    col.limpiar_fotos()
-    await update.message.reply_text("🗑️ Contenedor de fotos temporales vaciado.")
-
-
-@solo_yo
 async def comando_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "🤖 *Comandos disponibles:*\n\n"
@@ -302,10 +331,12 @@ async def comando_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🗑️ /borrar — Elimina el último peso registrado\n"
         "📉 /historico — Medias de peso de las últimas 12 semanas\n"
         "💾 /backup — Recibe el archivo dieta.db\n"
-        "🗑️ /resetfotos — Limpia la cola de fotos temporales\n"
         "🏓 /ping — Comprueba el sistema de envio de mensajes\n"
         "🔔 /avisos — Activa/desactiva avisos diarios (peso + menú)\n"
-        "⚖️ /ajuste — Evalúa tendencia y propone ajuste calórico (si habilitado)\n\n"
+        "⚖️ /ajuste — Evalúa tendencia y propone ajuste calórico (si habilitado)\n"
+        "📏 /medidas — Registrar/consultar/editar medidas corporales\n"
+        "📈 /progreso — Gráficas de peso y medidas\n"
+        "✅ /adherencia — Registrar/consultar adherencia (hoy/ayer/fecha, cumplido|cambios|no, resumen, on|off)\n\n"
         "🥗 *Nutrición*\n"
         "  /dieta — Objetivos y comidas fijas\n"
         "  /menu — Menú del día (comida + cena)\n"
@@ -362,10 +393,33 @@ async def comando_ajuste(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         cfg = _effective_diet_config()
         adj_cfg = cfg.get("adjustment", {})
+        args = [a.strip().lower() for a in (context.args or [])]
+        if args and args[0] == "revertir":
+            last = db.get_last_nutrition_adjustment(statuses=["applied"])
+            if not last:
+                await update.message.reply_text("No hay un ajuste aplicado para revertir.")
+                return
+            old_targets = last.get("old_targets")
+            if not old_targets:
+                await update.message.reply_text("El ajuste no tiene objetivos anteriores guardados.")
+                return
+            # revert: restore targets from base+old targets; keep recipes from base diet.json
+            base = diet.load_config()
+            base["targets"] = {**base.get("targets", {}), **old_targets}
+            db.set_setting("diet_effective_config_json", json.dumps(base, ensure_ascii=False))
+            _set_effective_targets(base["targets"], {"reverted_adjustment_id": last["id"], "reverted_at": datetime.now(TZ_MADRID).isoformat()})
+            db.update_nutrition_adjustment_status(last["id"], "reverted", user_confirmed=True, notes="Revertido por usuario", applied_at=datetime.now(TZ_MADRID).isoformat())
+            await update.message.reply_text(
+                "✅ Ajuste revertido. Se han restaurado los objetivos anteriores.\n"
+                f"Objetivos: {float(base['targets']['kcal']):.0f} kcal | P {float(base['targets']['protein_g']):.0f} | G {float(base['targets']['fat_g']):.0f} | C {float(base['targets']['carbs_g']):.0f}"
+            )
+            return
+
         if not adj_cfg.get("enabled", False):
             await update.message.reply_text(
                 "⚖️ El ajuste dinámico está desactivado (`adjustment.enabled=false`).\n"
-                "Para habilitarlo: define `adjustment.min_kcal_limit` explícitamente en diet.json y pon `enabled=true`."
+                "Para habilitarlo: define `adjustment.min_kcal_limit` explícitamente en diet.json y pon `enabled=true`.\n"
+                "Uso: /ajuste (evaluar) o /ajuste revertir (deshacer último ajuste aplicado)."
             )
             return
         if float(adj_cfg.get("min_kcal_limit", 0)) <= 0:
@@ -419,6 +473,600 @@ async def comando_ajuste(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"❌ Error evaluando ajuste: {e}")
 
 
+
+# --- MEDIDAS CORPORALES ---
+
+MEASURE_STATE_KEY = "measure_flow"
+
+def _measurement_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Registrar medidas", callback_data="meas:record")],
+        [InlineKeyboardButton("Ver último", callback_data="meas:last"), InlineKeyboardButton("Ver histórico", callback_data="meas:history")],
+        [InlineKeyboardButton("Editar registro", callback_data="meas:edit"), InlineKeyboardButton("Eliminar registro", callback_data="meas:delete")],
+        [InlineKeyboardButton("Configurar medidas", callback_data="meas:config")],
+    ])
+
+def _measurement_fields_for_user():
+    return db.get_enabled_measurement_fields()
+
+def _parse_measure_value(text: str):
+    t = text.strip().lower().replace(",", ".")
+    if t in {"saltar", "skip", "-", "x"}:
+        return ("skip", None)
+    if t in {"cancelar", "/cancelar", "/cancel"}:
+        return ("cancel", None)
+    try:
+        v = float(t)
+    except ValueError:
+        return ("invalid", None)
+    if v <= 0 or v > 400:
+        return ("invalid", None)
+    return ("ok", round(v, 2))
+
+def _format_measurement_row(row: dict, include_date=True) -> str:
+    if not row:
+        return "No hay registros de medidas."
+    parts = []
+    if include_date:
+        parts.append(f"*{row['fecha']}*")
+    labels = dict(db.MEASUREMENT_FIELDS)
+    for k, _ in db.MEASUREMENT_FIELDS:
+        val = row.get(k)
+        if val is not None:
+            parts.append(f"- {labels[k]}: {float(val):.2f} cm")
+    if not any(row.get(k) is not None for k,_ in db.MEASUREMENT_FIELDS):
+        parts.append("- Sin valores registrados")
+    if row.get("notas"):
+        parts.append(f"- Notas: {row['notas']}")
+    return "\n".join(parts)
+
+async def _start_measure_flow(update: Update, context: ContextTypes.DEFAULT_TYPE, mode: str, fecha: str):
+    fields = _measurement_fields_for_user()
+    context.user_data[MEASURE_STATE_KEY] = {
+        "mode": mode, # new/edit
+        "fecha": fecha,
+        "fields": fields,
+        "index": 0,
+        "values": {},
+    }
+    await _prompt_next_measure(update, context)
+
+async def _prompt_next_measure(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    state = context.user_data.get(MEASURE_STATE_KEY)
+    if not state:
+        return
+    fields = state["fields"]
+    idx = state["index"]
+    msg_target = update.effective_message
+    if idx >= len(fields):
+        # summary
+        fecha = state["fecha"]
+        lines = [f"Resumen de medidas para *{fecha}*:", ""]
+        labels = dict(db.MEASUREMENT_FIELDS)
+        for k, _ in db.MEASUREMENT_FIELDS:
+            if k in state["values"]:
+                v = state["values"][k]
+                lines.append(f"- {labels[k]}: {'(omitido)' if v is None else f'{v:.2f} cm'}")
+        lines.append("")
+        lines.append("Responde con: *confirmar*, *cancelar* o el nombre de una medida para corregirla (abdomen/cintura/cadera/pecho/brazo/muslo/cuello).")
+        await msg_target.reply_text("\n".join(lines), parse_mode="Markdown")
+        return
+    key, label = fields[idx]
+    await msg_target.reply_text(
+        f"Medida {idx+1}/{len(fields)}: *{label}* (cm).\n"
+        "Envía el valor (ej. `82.5`) o escribe `saltar` para omitir. `cancelar` para salir.",
+        parse_mode="Markdown",
+    )
+
+@solo_yo
+async def comando_medidas(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Menú de medidas corporales."""
+    context.user_data.pop(MEASURE_STATE_KEY, None)
+    await update.message.reply_text(
+        "Medidas corporales\n\nElige una opción:",
+        reply_markup=_measurement_keyboard(),
+    )
+
+@solo_yo
+async def callback_medidas(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query:
+        return
+    await query.answer()
+    data = query.data or ""
+    if not data.startswith("meas:"):
+        return
+    action = data.split(":", 1)[1]
+
+    if action == "record":
+        today = _hoy_iso()
+        existing = db.get_body_measurement_by_date(today)
+        mode = "edit" if existing else "new"
+        # prefill with existing values only in edit mode? for simplicity new starts empty
+        state = {"mode": mode, "fecha": today, "fields": _measurement_fields_for_user(), "index": 0, "values": {}}
+        if existing:
+            for k,_ in state["fields"]:
+                if existing.get(k) is not None:
+                    state["values"][k] = float(existing[k])
+        context.user_data[MEASURE_STATE_KEY] = state
+        await query.message.reply_text(
+            f"{'Editando' if mode=='edit' else 'Registrando'} medidas de *{today}*.\n"
+            "Te pediré cada medida una por una. Puedes escribir `saltar`.",
+            parse_mode="Markdown",
+        )
+        await _prompt_next_measure(update, context)
+        return
+
+    if action == "last":
+        row = db.get_latest_body_measurement()
+        if not row:
+            await query.message.reply_text("No hay medidas registradas todavía.")
+            return
+        await query.message.reply_text(_format_measurement_row(row), parse_mode="Markdown")
+        return
+
+    if action == "history":
+        rows = db.get_body_measurements(limit=10)
+        if not rows:
+            await query.message.reply_text("No hay medidas registradas todavía.")
+            return
+        lines = ["*Histórico de medidas (últimos 10)*", ""]
+        for r in rows:
+            vals = []
+            labels = dict(db.MEASUREMENT_FIELDS)
+            for k,_ in db.MEASUREMENT_FIELDS:
+                if r.get(k) is not None:
+                    vals.append(f"{labels[k].split()[0]} {float(r[k]):.1f}")
+            lines.append(f"• *{r['fecha']}*: " + (", ".join(vals) if vals else "sin valores"))
+        lines.append("\nUsa /medidas para registrar, editar o eliminar.")
+        await query.message.reply_text("\n".join(lines), parse_mode="Markdown")
+        return
+
+    if action == "edit":
+        rows = db.get_body_measurements(limit=8)
+        if not rows:
+            await query.message.reply_text("No hay registros para editar.")
+            return
+        kb = [[InlineKeyboardButton(r["fecha"], callback_data=f"meas:editdate:{r['fecha']}")] for r in rows]
+        await query.message.reply_text("Selecciona la fecha a editar:", reply_markup=InlineKeyboardMarkup(kb))
+        return
+
+    if action.startswith("editdate:"):
+        fecha = action.split(":", 1)[1]
+        existing = db.get_body_measurement_by_date(fecha)
+        if not existing:
+            await query.message.reply_text("No encontré ese registro.")
+            return
+        state = {"mode": "edit", "fecha": fecha, "fields": _measurement_fields_for_user(), "index": 0, "values": {}}
+        for k,_ in state["fields"]:
+            if existing.get(k) is not None:
+                state["values"][k] = float(existing[k])
+        context.user_data[MEASURE_STATE_KEY] = state
+        await query.message.reply_text(f"Editando medidas de *{fecha}*.", parse_mode="Markdown")
+        await _prompt_next_measure(update, context)
+        return
+
+    if action == "delete":
+        rows = db.get_body_measurements(limit=8)
+        if not rows:
+            await query.message.reply_text("No hay registros para eliminar.")
+            return
+        kb = [[InlineKeyboardButton(r["fecha"], callback_data=f"meas:delask:{r['fecha']}")] for r in rows]
+        await query.message.reply_text("Selecciona el registro a eliminar:", reply_markup=InlineKeyboardMarkup(kb))
+        return
+
+    if action.startswith("delask:"):
+        fecha = action.split(":", 1)[1]
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("Sí, eliminar", callback_data=f"meas:delconfirm:{fecha}"),
+             InlineKeyboardButton("Cancelar", callback_data="meas:cancel")],
+        ])
+        await query.message.reply_text(f"¿Eliminar el registro de medidas de *{fecha}*?", parse_mode="Markdown", reply_markup=kb)
+        return
+
+    if action.startswith("delconfirm:"):
+        fecha = action.split(":", 1)[1]
+        ok = db.delete_body_measurement(fecha)
+        await query.message.reply_text("Registro eliminado." if ok else "No se encontró ese registro.")
+        return
+
+    if action == "config":
+        enabled = {k for k,_ in _measurement_fields_for_user()}
+        kb = []
+        for k,label in db.MEASUREMENT_FIELDS:
+            mark = "✅" if k in enabled else "⬜"
+            kb.append([InlineKeyboardButton(f"{mark} {label}", callback_data=f"meas:toggle:{k}")])
+        kb.append([InlineKeyboardButton("Listo", callback_data="meas:config_done")])
+        context.user_data["measure_config_enabled"] = list(enabled)
+        await query.message.reply_text("Selecciona qué medidas quieres registrar:", reply_markup=InlineKeyboardMarkup(kb))
+        return
+
+    if action.startswith("toggle:"):
+        key = action.split(":",1)[1]
+        enabled = set(context.user_data.get("measure_config_enabled") or {k for k,_ in _measurement_fields_for_user()})
+        if key in enabled:
+            if len(enabled) == 1:
+                await query.answer("Debe quedar al menos una medida activa.", show_alert=True)
+                return
+            enabled.remove(key)
+        else:
+            enabled.add(key)
+        context.user_data["measure_config_enabled"] = list(enabled)
+        kb = []
+        for k,label in db.MEASUREMENT_FIELDS:
+            mark = "✅" if k in enabled else "⬜"
+            kb.append([InlineKeyboardButton(f"{mark} {label}", callback_data=f"meas:toggle:{k}")])
+        kb.append([InlineKeyboardButton("Listo", callback_data="meas:config_done")])
+        await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(kb))
+        return
+
+    if action == "config_done":
+        enabled = context.user_data.get("measure_config_enabled")
+        if enabled:
+            db.set_enabled_measurement_fields(enabled)
+        context.user_data.pop("measure_config_enabled", None)
+        await query.message.reply_text("Configuración de medidas guardada.")
+        return
+
+    if action == "cancel":
+        context.user_data.pop(MEASURE_STATE_KEY, None)
+        await query.message.reply_text("Operación cancelada.")
+        return
+
+    await query.answer("Acción no reconocida", show_alert=True)
+
+async def manejar_flujo_medidas(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Gestiona mensajes de texto cuando hay un flujo de medidas activo. Devuelve True si consumió el mensaje."""
+    state = context.user_data.get(MEASURE_STATE_KEY)
+    if not state or not update.message or not update.message.text:
+        return False
+    text = update.message.text.strip()
+    lower = text.lower().strip()
+
+    # confirm/cancel at summary stage
+    fields = state["fields"]
+    idx = state["index"]
+    if lower in {"cancelar", "/cancelar", "/cancel"}:
+        context.user_data.pop(MEASURE_STATE_KEY, None)
+        await update.message.reply_text("Registro de medidas cancelado.")
+        return True
+
+    if idx >= len(fields):
+        if lower in {"confirmar", "guardar", "si", "sí"}:
+            db.upsert_body_measurement(state["fecha"], state["values"])
+            context.user_data.pop(MEASURE_STATE_KEY, None)
+            await update.message.reply_text(f"Medidas guardadas para {state['fecha']}.")
+            return True
+        # correction by field name
+        name_map = {
+            "abdomen": "abdomen_cm", "cintura": "cintura_cm", "cadera": "cadera_cm",
+            "pecho": "pecho_cm", "brazo": "brazo_cm", "muslo": "muslo_cm", "cuello": "cuello_cm",
+        }
+        for name, key in name_map.items():
+            if lower == name or lower.startswith(name + " "):
+                # ask for specific correction
+                # if value included, apply directly
+                parts = lower.split(None, 1)
+                if len(parts) == 2:
+                    status, val = _parse_measure_value(parts[1])
+                    if status == "ok":
+                        state["values"][key] = val
+                        await update.message.reply_text(f"{name.capitalize()} actualizado a {val:.2f} cm. Escribe *confirmar* o corrige otra medida.", parse_mode="Markdown")
+                        return True
+                    if status == "skip":
+                        state["values"][key] = None
+                        await update.message.reply_text(f"{name.capitalize()} omitido. Escribe *confirmar* o corrige otra medida.", parse_mode="Markdown")
+                        return True
+                state["correction_key"] = key
+                await update.message.reply_text(f"Envía nuevo valor para {name} en cm (o `saltar`).")
+                return True
+        if "correction_key" in state:
+            status, val = _parse_measure_value(lower)
+            key = state.pop("correction_key")
+            if status == "invalid":
+                await update.message.reply_text("Valor no válido. Envía un número en cm o `saltar`.")
+                return True
+            state["values"][key] = val
+            await update.message.reply_text("Valor actualizado. Escribe *confirmar*, *cancelar* o otra medida para corregir.", parse_mode="Markdown")
+            return True
+        await update.message.reply_text("Responde *confirmar*, *cancelar* o el nombre de la medida a corregir (abdomen, cintura, cadera, pecho, brazo, muslo, cuello).", parse_mode="Markdown")
+        return True
+
+    # receiving current field
+    if "correction_key" in state:
+        status, val = _parse_measure_value(lower)
+        key = state.pop("correction_key")
+        if status == "invalid":
+            await update.message.reply_text("Valor no válido. Envía un número en cm o `saltar`.")
+            return True
+        state["values"][key] = val
+        await update.message.reply_text("Valor actualizado.")
+        await _prompt_next_measure(update, context)
+        return True
+
+    status, val = _parse_measure_value(text)
+    if status == "invalid":
+        await update.message.reply_text("Valor no válido. Envía un número en cm (ej. 82.5) o `saltar`. Para salir: `cancelar`.")
+        return True
+    key, _label = fields[idx]
+    state["values"][key] = val
+    state["index"] += 1
+    await _prompt_next_measure(update, context)
+    return True
+
+# --- ADHERENCIA ---
+
+def _adherence_keyboard(fecha: str):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("He cumplido el menú", callback_data=f"adh:set:{fecha}:cumplido")],
+        [InlineKeyboardButton("He hecho algunos cambios", callback_data=f"adh:set:{fecha}:cambios")],
+        [InlineKeyboardButton("No he cumplido el menú", callback_data=f"adh:set:{fecha}:no_cumplido")],
+    ])
+
+def _adherence_label(status: str | None) -> str:
+    return {
+        "cumplido": "Cumplido",
+        "cambios": "Algunos cambios",
+        "no_cumplido": "No cumplido",
+        None: "Sin respuesta",
+    }.get(status, str(status))
+
+def _adherence_prompt_enabled() -> bool:
+    return db.get_setting("adherence_prompt_enabled", "1") != "0"
+
+
+def _set_adherence_prompt_enabled(enabled: bool) -> None:
+    db.set_setting("adherence_prompt_enabled", "1" if enabled else "0")
+
+
+@solo_yo
+async def comando_adherencia(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Registra o consulta la adherencia diaria."""
+    args = [a.strip().lower() for a in (context.args or []) if a.strip()]
+    fecha = _hoy_iso()
+    status_map = {
+        "cumplido": "cumplido",
+        "ok": "cumplido",
+        "si": "cumplido",
+        "sí": "cumplido",
+        "cambios": "cambios",
+        "parcial": "cambios",
+        "no": "no_cumplido",
+        "nocumplido": "no_cumplido",
+        "no_cumplido": "no_cumplido",
+        "fallo": "no_cumplido",
+    }
+
+    if args:
+        action = args[0]
+
+        if action in {"on", "activar"}:
+            _set_adherence_prompt_enabled(True)
+            await update.message.reply_text("Pregunta diaria de adherencia activada.")
+            return
+        if action in {"off", "desactivar"}:
+            _set_adherence_prompt_enabled(False)
+            await update.message.reply_text("Pregunta diaria de adherencia desactivada.")
+            return
+
+        if action in {"resumen", "historial", "semana"}:
+            resumen = db.get_adherence_summary(days=7)
+            rows = db.get_diet_adherence_since(resumen["desde"])
+            lines = [
+                "*Adherencia (últimos 7 días)*",
+                f"Cumplido: {resumen['counts']['cumplido']} | Cambios: {resumen['counts']['cambios']} | No cumplido: {resumen['counts']['no_cumplido']} | Sin respuesta: {resumen['missing']}",
+                "",
+            ]
+            if rows:
+                for r in rows[-14:]:
+                    lines.append(f"- {r['fecha']}: {_adherence_label(r['status'])}")
+            else:
+                lines.append("No hay registros en este periodo.")
+            lines.append("")
+            lines.append(f"Pregunta diaria automática: {'activada' if _adherence_prompt_enabled() else 'desactivada'}")
+            await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+            return
+
+        if action == "ayer":
+            fecha = (datetime.now(TZ_MADRID).date() - timedelta(days=1)).isoformat()
+            args = args[1:]
+        elif len(action) == 10:
+            try:
+                datetime.strptime(action, "%Y-%m-%d")
+                fecha = action
+                args = args[1:]
+            except ValueError:
+                pass
+
+        # allow: /adherencia cumplido  OR /adherencia ayer cumplido OR /adherencia 2026-12-11 cambios
+        if args:
+            status = status_map.get(args[0])
+            if status:
+                row = db.upsert_diet_adherence(fecha, status)
+                await update.message.reply_text(
+                    f"Adherencia guardada para {fecha}: *{_adherence_label(row['status'])}*.",
+                    parse_mode="Markdown",
+                    reply_markup=_adherence_keyboard(fecha),
+                )
+                return
+
+        if action in status_map and action not in {"ayer"}:
+            row = db.upsert_diet_adherence(fecha, status_map[action])
+            await update.message.reply_text(
+                f"Adherencia guardada para {fecha}: *{_adherence_label(row['status'])}*.",
+                parse_mode="Markdown",
+                reply_markup=_adherence_keyboard(fecha),
+            )
+            return
+
+        if action not in {"ayer"} and len(action) != 10:
+            await update.message.reply_text(
+                "Uso: /adherencia [ayer|YYYY-MM-DD] [cumplido|cambios|no]\n"
+                "También: /adherencia resumen | /adherencia on | /adherencia off"
+            )
+            return
+
+    current = db.get_diet_adherence(fecha)
+    resumen = db.get_adherence_summary(days=7)
+    msg = (
+        f"Adherencia dieta ({fecha})\n"
+        f"Estado actual: *{_adherence_label(current['status'] if current else None)}*\n\n"
+        f"Últimos 7 días: cumplido {resumen['counts']['cumplido']}, cambios {resumen['counts']['cambios']}, "
+        f"no cumplido {resumen['counts']['no_cumplido']}, sin respuesta {resumen['missing']}.\n"
+        f"Pregunta diaria: {'activada' if _adherence_prompt_enabled() else 'desactivada'}\n\n"
+        "Puedes usar: /adherencia ayer, /adherencia resumen, /adherencia off"
+    )
+    await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=_adherence_keyboard(fecha))
+
+@solo_yo
+async def callback_adherencia(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query:
+        return
+    await query.answer()
+    data = query.data or ""
+    if not data.startswith("adh:"):
+        return
+    parts = data.split(":")
+    # adh:set:YYYY-MM-DD:status
+    if len(parts) != 4 or parts[1] != "set":
+        await query.answer("Acción no válida", show_alert=True)
+        return
+    _, _, fecha, status = parts
+    try:
+        row = db.upsert_diet_adherence(fecha, status)
+        await query.edit_message_text(
+            f"Adherencia guardada para {fecha}: *{_adherence_label(row['status'])}*.\n"
+            "Puedes cambiarla volviendo a pulsar otra opción o usando /adherencia.",
+            parse_mode="Markdown",
+            reply_markup=_adherence_keyboard(fecha),
+        )
+    except Exception as e:
+        await query.edit_message_text(f"No se pudo guardar la adherencia: {e}")
+
+
+# --- PROGRESO / GRÁFICAS ---
+
+def _progress_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Peso diario", callback_data="prog:metric:weight_daily"),
+         InlineKeyboardButton("Media 7 días", callback_data="prog:metric:weight_ma7")],
+        [InlineKeyboardButton("Medias semanales", callback_data="prog:metric:weight_weekly")],
+        [InlineKeyboardButton("Medidas corporales", callback_data="prog:metric:measure_menu")],
+    ])
+
+def _progress_period_keyboard(metric: str):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("30 días", callback_data=f"prog:period:{metric}:30"),
+         InlineKeyboardButton("90 días", callback_data=f"prog:period:{metric}:90")],
+        [InlineKeyboardButton("180 días", callback_data=f"prog:period:{metric}:180"),
+         InlineKeyboardButton("Histórico completo", callback_data=f"prog:period:{metric}:all")],
+        [InlineKeyboardButton("Volver", callback_data="prog:back")],
+    ])
+
+def _measurement_metric_keyboard():
+    rows = []
+    for k,label in db.get_enabled_measurement_fields():
+        rows.append([InlineKeyboardButton(label, callback_data=f"prog:metric:m:{k}")])
+    rows.append([InlineKeyboardButton("Volver", callback_data="prog:back")])
+    return InlineKeyboardMarkup(rows)
+
+def _metric_label(metric: str) -> str:
+    if metric == "weight_daily": return "Peso diario"
+    if metric == "weight_ma7": return "Media móvil 7 días"
+    if metric == "weight_weekly": return "Medias semanales"
+    if metric.startswith("m:"):
+        key = metric.split(":",1)[1]
+        labels = dict(db.MEASUREMENT_FIELDS)
+        return labels.get(key, key)
+    return metric
+
+def _collect_metric_series(metric: str, period_days: int | None):
+    if metric == "weight_daily":
+        rows = db.obtener_pesos_diarios_ordenados(limit_days=5000)
+        series = [(r["fecha"], float(r["peso"])) for r in rows]
+    elif metric == "weight_ma7":
+        rows = db.obtener_pesos_diarios_ordenados(limit_days=5000)
+        vals = [float(r["peso"]) for r in rows]
+        series = []
+        for i, r in enumerate(rows):
+            window = vals[max(0,i-6):i+1]
+            if len(window) == 7:
+                series.append((r["fecha"], sum(window)/7.0))
+    elif metric == "weight_weekly":
+        db.cerrar_semanas_pendientes()
+        hist = db.obtener_historico(5000)
+        # historico is DESC
+        series = [(r["fecha_cierre"], float(r["media_peso"])) for r in reversed(hist)]
+    elif metric.startswith("m:"):
+        key = metric.split(":",1)[1]
+        series = [(r["fecha"], float(r["value"])) for r in db.get_measurement_series(key, days=None)]
+    else:
+        series = []
+
+    if period_days and series:
+        cutoff = (datetime.now(TZ_MADRID).date() - timedelta(days=period_days - 1)).isoformat()
+        series = [(d,v) for d,v in series if d >= cutoff]
+    return series
+
+def _render_progress_chart(metric: str, period_days: int | None):
+    from progress_chart import render_line_chart
+
+    series = _collect_metric_series(metric, period_days)
+    if len(series) < 2:
+        return None, "No hay datos suficientes para generar la gráfica (mínimo 2 puntos).", series
+
+    vals = [v for _, v in series]
+    unit = "kg" if metric.startswith("weight") else "cm"
+    title = _metric_label(metric)
+    buf = render_line_chart(series, title, unit)
+    if not buf:
+        return None, "No se pudo generar la gráfica en este entorno.", series
+
+    start = vals[0]; end = vals[-1]; delta = end-start
+    pct = (delta/start*100.0) if start else None
+    caption = (
+        f"{_metric_label(metric)}\n"
+        f"Inicial: {start:.2f} {unit} | Último: {end:.2f} {unit}\n"
+        f"Variación: {delta:+.2f} {unit}" + (f" ({pct:+.2f}%)" if pct is not None else "")
+    )
+    return buf, caption, series
+
+@solo_yo
+async def comando_progreso(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("Progreso\n\nElige qué quieres ver:", reply_markup=_progress_keyboard())
+
+@solo_yo
+async def callback_progreso(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query:
+        return
+    await query.answer()
+    data = query.data or ""
+    if not data.startswith("prog:"):
+        return
+    parts = data.split(":")
+    if len(parts) == 2 and parts[1] == "back":
+        await query.edit_message_text("Progreso\n\nElige qué quieres ver:", reply_markup=_progress_keyboard())
+        return
+    if len(parts) >= 3 and parts[1] == "metric":
+        metric = ":".join(parts[2:])
+        if metric == "measure_menu":
+            await query.edit_message_text("Elige una medida corporal:", reply_markup=_measurement_metric_keyboard())
+            return
+        await query.edit_message_text(f"{_metric_label(metric)}\n\nElige periodo:", reply_markup=_progress_period_keyboard(metric))
+        return
+    if parts[1] == "period":
+        period = parts[-1]
+        metric = ":".join(parts[2:-1])
+        period_days = None if period == "all" else int(period)
+        buf, caption, _series = _render_progress_chart(metric, period_days)
+        if not buf:
+            await query.message.reply_text(caption)
+            return
+        await query.message.reply_photo(photo=buf, caption=caption)
+        return
+
 # --- NUTRICIÓN / MENÚS ---
 
 
@@ -431,11 +1079,33 @@ def _hoy_iso() -> str:
 
 
 def _effective_diet_config() -> dict:
-    """Carga diet.json y aplica objetivos efectivos persistidos (si existen)."""
-    cfg = _effective_diet_config()
+    """Carga config efectiva: diet.json base + override de config/objetivos en DB."""
+    cfg = diet.load_config()
+    full = db.get_setting("diet_effective_config_json")
+    if full:
+        try:
+            data = json.loads(full)
+            if isinstance(data, dict):
+                if "targets" in data:
+                    cfg["targets"] = data["targets"]
+                if "recipes" in data:
+                    cfg["recipes"] = data["recipes"]
+                cfg["_effective_source"] = "db"
+        except Exception as e:
+            logger.warning(f"No se pudo aplicar diet_effective_config_json: {e}")
+
     override = db.get_setting("diet_targets_override")
-    if not override:
-        return cfg
+    if override:
+        try:
+            data = json.loads(override)
+            targets = data.get("targets", data)
+            for k in ("kcal", "protein_g", "fat_g", "carbs_g", "steps"):
+                if k in targets:
+                    cfg["targets"][k] = float(targets[k]) if k != "steps" else int(targets[k])
+            cfg["_targets_override_meta"] = data
+        except Exception as e:
+            logger.warning(f"No se pudo aplicar diet_targets_override: {e}")
+    return cfg
     try:
         data = json.loads(override)
         targets = data.get("targets", data)
@@ -531,7 +1201,9 @@ def _maybe_create_adjustment_proposal(cfg: dict, force: bool = False) -> dict | 
     if not trend:
         trend = {"avg_first_7d": 0, "avg_last_7d": 0, "first_date": desde, "last_date": datetime.now(TZ_MADRID).date().isoformat(), "span_days": 0, "delta_kg": 0, "weekly_kg": 0, "entries": len(entries), "method": "insufficient"}
 
-    proposal = diet.calculate_calorie_adjustment(cfg, trend)
+    adherence = db.get_weekly_adherence_for_adjustment(days=max(eval_days, 21))
+    abdomen = db.get_abdomen_trend(days=max(30, eval_days))
+    proposal = diet.calculate_calorie_adjustment(cfg, trend, adherence=adherence, abdomen_trend=abdomen)
     if not proposal:
         return None
 
@@ -809,15 +1481,8 @@ async def callback_ajuste(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         try:
             new_cfg = diet.apply_calorie_adjustment_to_config(cfg, proposal)
-            # Persist effective targets (do not overwrite diet.json structure except targets snapshot override)
-            _set_effective_targets(new_cfg["targets"], {
-                "applied_adjustment_id": adj_id,
-                "applied_at": datetime.now(TZ_MADRID).isoformat(),
-                "previous_targets": proposal["current"],
-            })
-            # Also persist adapted recipe quantities into diet.json? safer to persist full config so menu generation uses it.
-            diet.save_config(new_cfg)
-            # Keep override in sync (not required but harmless)
+            # Persistir config efectiva en DB (no sobrescribir diet.json personal)
+            db.set_setting("diet_effective_config_json", json.dumps(new_cfg, ensure_ascii=False))
             _set_effective_targets(new_cfg["targets"], {
                 "applied_adjustment_id": adj_id,
                 "applied_at": datetime.now(TZ_MADRID).isoformat(),
@@ -827,7 +1492,8 @@ async def callback_ajuste(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text(
                 "✅ Ajuste aplicado.\n\n"
                 f"Nuevos objetivos: {new_cfg['targets']['kcal']:.0f} kcal | P {new_cfg['targets']['protein_g']:.0f} | G {new_cfg['targets']['fat_g']:.0f} | C {new_cfg['targets']['carbs_g']:.0f}\n"
-                "Se actualizaron cantidades de carbohidratos en recetas (comidas fijas intactas)."
+                "Se actualizaron cantidades de carbohidratos en recetas (comidas fijas intactas).\n"
+                "La configuración personal diet.json no se ha sobrescrito; el ajuste se guarda en la base de datos."
             )
         except Exception as e:
             logger.exception("Error aplicando ajuste")
@@ -838,6 +1504,88 @@ async def callback_ajuste(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer("Acción no reconocida", show_alert=True)
 
 
+
+def generar_informe_semanal() -> str | None:
+    """Genera informe semanal (semana ISO anterior cerrada vs previa)."""
+    db.cerrar_semanas_pendientes()
+    hist = db.obtener_historico(10)  # DESC
+    if len(hist) < 1:
+        return None
+    actual = dict(hist[0])
+    prev = dict(hist[1]) if len(hist) > 1 else None
+
+    # peso actual semana = última semana cerrada
+    lines = ["📊 *Informe semanal*", ""]
+    if prev:
+        delta = float(actual["media_peso"]) - float(prev["media_peso"])
+        pct = (delta / float(prev["media_peso"]) * 100.0) if prev["media_peso"] else 0.0
+        lines.append(f"Peso medio semana anterior ({prev['fecha_cierre']}): *{float(prev['media_peso']):.2f} kg*")
+        lines.append(f"Peso medio semana actual ({actual['fecha_cierre']}): *{float(actual['media_peso']):.2f} kg*")
+        lines.append(f"Variación: *{delta:+.2f} kg* ({pct:+.2f}%)")
+    else:
+        lines.append(f"Peso medio semana ({actual['fecha_cierre']}): *{float(actual['media_peso']):.2f} kg*")
+        lines.append("No hay semana previa para comparar.")
+
+    # días con pesaje en la semana informada
+    cierre = datetime.strptime(actual["fecha_cierre"], "%Y-%m-%d").date()
+    iso = cierre.isocalendar()
+    start = datetime.fromisocalendar(iso.year, iso.week, 1).date().isoformat()
+    end = datetime.fromisocalendar(iso.year, iso.week, 7).date().isoformat()
+    with db.get_conn() as conn:
+        n = conn.execute("SELECT COUNT(*) AS c FROM (SELECT fecha FROM pesos WHERE fecha >= ? AND fecha <= ? GROUP BY fecha)", (start, end)).fetchone()["c"]
+    lines.append(f"Días con pesaje: *{int(n)}/7*")
+
+    # tendencia
+    trend = calcular_tendencia_peso()
+    if trend:
+        lines.append("")
+        lines.append(trend)
+
+    # medidas corporales
+    medidas = db.get_body_measurements(limit=2)
+    if medidas:
+        lines.append("")
+        lines.append("*Medidas corporales*")
+        latest = medidas[0]
+        prev_m = medidas[1] if len(medidas) > 1 else None
+        labels = dict(db.MEASUREMENT_FIELDS)
+        for k,label in db.MEASUREMENT_FIELDS:
+            v = latest.get(k)
+            if v is None:
+                continue
+            line = f"- {label}: {float(v):.2f} cm (último {latest['fecha']})"
+            if prev_m and prev_m.get(k) is not None:
+                delta_m = float(v) - float(prev_m[k])
+                line += f" | Δ {delta_m:+.2f} cm vs {prev_m['fecha']}"
+            lines.append(line)
+        lines.append("_La variación de perímetros es orientativa; no confirma por sí sola pérdida de grasa._")
+    else:
+        lines.append("")
+        lines.append("*Medidas corporales*: sin registros.")
+
+    # objetivos nutricionales vigentes
+    try:
+        cfg = _effective_diet_config()
+        t = cfg["targets"]
+        lines.append("")
+        lines.append("*Objetivos nutricionales vigentes*")
+        lines.append(f"- {float(t['kcal']):.0f} kcal | P {float(t['protein_g']):.0f} g | G {float(t['fat_g']):.0f} g | C {float(t['carbs_g']):.0f} g")
+    except Exception:
+        pass
+
+    # adherencia (solo datos reales)
+    adh = db.get_adherence_summary(days=7)
+    if adh["answered"] > 0:
+        lines.append("")
+        lines.append("*Adherencia (últimos 7 días, datos registrados)*")
+        lines.append(
+            f"- Cumplido: {adh['counts']['cumplido']} | Cambios: {adh['counts']['cambios']} | No cumplido: {adh['counts']['no_cumplido']} | Sin respuesta: {adh['missing']}"
+        )
+        if adh["answered"] < 4:
+            lines.append("- Datos insuficientes para conclusiones firmes.")
+
+    return "\n".join(lines)
+
 # --- TAREAS DE CONTEXTO / CRON ---
 
 
@@ -846,6 +1594,12 @@ async def recordatorio_diario(context: ContextTypes.DEFAULT_TYPE):
     if not db.get_daily_notifications_enabled():
         logger.info("Recordatorio diario omitido: avisos diarios desactivados.")
         return
+
+    # Cierre/recalculo idempotente de semanas pasadas (no depende del pesaje del domingo)
+    try:
+        db.cerrar_semanas_pendientes()
+    except Exception:
+        logger.exception("Error cerrando semanas pendientes")
 
     hoy_date = datetime.now(TZ_MADRID).date()
     hoy = hoy_date.strftime("%Y-%m-%d")
@@ -875,6 +1629,19 @@ async def recordatorio_diario(context: ContextTypes.DEFAULT_TYPE):
         )
         logger.info(f"Menú diario enviado para {fecha}")
 
+        # 2a) Pregunta diaria de adherencia (configurable)
+        try:
+            if db.get_setting("adherence_prompt_enabled", "1") != "0":
+                ya = db.get_diet_adherence(fecha)
+                if not ya:
+                    await context.bot.send_message(
+                        chat_id=context.job.chat_id,
+                        text="¿Has seguido la dieta hoy? (puedes cambiar la respuesta más tarde con /adherencia)",
+                        reply_markup=_adherence_keyboard(fecha),
+                    )
+        except Exception:
+            logger.exception("Error enviando pregunta de adherencia")
+
         # 2b) Evaluación automática de ajuste (si habilitado y toca)
         try:
             proposal = _maybe_create_adjustment_proposal(cfg, force=False)
@@ -901,13 +1668,25 @@ async def recordatorio_diario(context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         logger.exception("Error enviando menú diario")
 
-    # 3) Aviso de fotos los domingos
+    # 3) Recordatorio semanal de medidas (domingo) si faltan esta semana ISO
     if es_domingo:
-        await context.bot.send_message(
-            chat_id=context.job.chat_id,
-            text="📸 *¡Dia de fotos!*, envia las 3 fotos despues del peso para hacer el collage",
-            parse_mode="Markdown",
-        )
+        iso = hoy_date.isocalendar()
+        week_start = datetime.fromisocalendar(iso.year, iso.week, 1).date().isoformat()
+        if not db.has_body_measurement_on_or_after(week_start):
+            await context.bot.send_message(
+                chat_id=context.job.chat_id,
+                text="📏 Recordatorio semanal: registra tus medidas con /medidas cuando puedas.",
+            )
+
+    # 4) Informe semanal automático (lunes) con semana anterior cerrada
+    if hoy_date.weekday() == 0:
+        try:
+            report = generar_informe_semanal()
+            if report:
+                await context.bot.send_message(chat_id=context.job.chat_id, text=report, parse_mode="Markdown")
+        except Exception:
+            logger.exception("Error enviando informe semanal")
+
 
 
 async def enviar_menu_diario(context: ContextTypes.DEFAULT_TYPE):

@@ -23,8 +23,13 @@ from telegram.ext import (
 import db
 import diet
 from handlers import (
+    callback_adherencia,
     callback_ajuste,
+    callback_medidas,
     callback_menu,
+    callback_peso,
+    callback_progreso,
+    comando_adherencia,
     comando_ajuste,
     comando_avisos,
     comando_backup,
@@ -36,14 +41,14 @@ from handlers import (
     comando_historico,
     comando_historial_menus,
     comando_macros,
+    comando_medidas,
     comando_menu,
     comando_ping,
+    comando_progreso,
     comando_recetas,
-    comando_resetfotos,
     comando_semana,
     enviar_menu_diario,
     guardar_peso_handler,
-    recibir_foto_handler,
     recordatorio_diario,
 )
 
@@ -96,9 +101,6 @@ def main():
     # Inicializar base de datos
     db.init_db()
 
-    # Limpiar posibles residuos de imágenes tras un reinicio del script
-    import collage as col
-    col.limpiar_fotos()
 
     app = Application.builder().token(token).build()
 
@@ -107,11 +109,13 @@ def main():
     app.add_handler(CommandHandler("borrar",     comando_borrar))
     app.add_handler(CommandHandler("historico",  comando_historico))
     app.add_handler(CommandHandler("backup",     comando_backup))
-    app.add_handler(CommandHandler("resetfotos", comando_resetfotos))
     app.add_handler(CommandHandler("help",       comando_help))
     app.add_handler(CommandHandler("ping",       comando_ping))
     app.add_handler(CommandHandler("avisos",     comando_avisos))
     app.add_handler(CommandHandler("ajuste",     comando_ajuste))
+    app.add_handler(CommandHandler("medidas",    comando_medidas))
+    app.add_handler(CommandHandler("progreso",   comando_progreso))
+    app.add_handler(CommandHandler("adherencia", comando_adherencia))
 
     # Comandos nuevos (nutrición)
     app.add_handler(CommandHandler("dieta",      comando_dieta))
@@ -122,12 +126,15 @@ def main():
     app.add_handler(CommandHandler("macros",     comando_macros))
     app.add_handler(CommandHandler("historial",  comando_historial_menus))
 
-    # Callbacks inline (menú / ajuste)
+    # Callbacks inline
     app.add_handler(CallbackQueryHandler(callback_menu, pattern=r"^menu:"))
     app.add_handler(CallbackQueryHandler(callback_ajuste, pattern=r"^adj:"))
+    app.add_handler(CallbackQueryHandler(callback_medidas, pattern=r"^meas:"))
+    app.add_handler(CallbackQueryHandler(callback_peso, pattern=r"^peso:"))
+    app.add_handler(CallbackQueryHandler(callback_progreso, pattern=r"^prog:"))
+    app.add_handler(CallbackQueryHandler(callback_adherencia, pattern=r"^adh:"))
 
-    # Fotos y texto
-    app.add_handler(MessageHandler(filters.PHOTO, recibir_foto_handler))
+    # Texto (peso / flujos guiados)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, guardar_peso_handler))
 
     # Tareas programadas (solo si ALLOWED_USER_ID está configurado)
